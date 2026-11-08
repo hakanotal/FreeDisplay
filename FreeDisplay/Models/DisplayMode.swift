@@ -31,6 +31,15 @@ struct DisplayMode: Identifiable, Equatable {
         isHiDPI = mode.pixelWidth > mode.width
     }
 
+    /// Same logical size, pixel size and refresh rate, whatever the mode ID. A re-enumerated
+    /// mode list (an adapter retraining the link, a reconnect) can renumber the modes, so an
+    /// ID alone may now name a different mode.
+    func hasSameTiming(as other: DisplayMode) -> Bool {
+        width == other.width && height == other.height
+            && pixelWidth == other.pixelWidth && pixelHeight == other.pixelHeight
+            && abs(refreshRate - other.refreshRate) < 0.01
+    }
+
     // MARK: - Display strings
 
     var resolutionString: String {
@@ -39,8 +48,12 @@ struct DisplayMode: Identifiable, Equatable {
 
     var refreshRateString: String {
         guard refreshRate > 0 else { return "-- Hz" }
-        // Round fractional rates to nearest integer: 59.97 → "60Hz", 119.88 → "120Hz"
-        return "\(Int(refreshRate.rounded()))Hz"
+        // Displays list 60 and 59.94 Hz (also 50/47.95, 30/29.97, 24/23.98) as separate modes,
+        // HDMI ones especially. Rounding both to "60Hz" makes them look like duplicates, so
+        // fractional rates keep two decimals, as in System Settings.
+        let rounded = refreshRate.rounded()
+        if abs(refreshRate - rounded) < 0.005 { return "\(Int(rounded))Hz" }
+        return String(format: "%.2fHz", refreshRate)
     }
 
     // MARK: - Enumeration helpers

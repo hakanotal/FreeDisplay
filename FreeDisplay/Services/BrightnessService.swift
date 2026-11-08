@@ -329,7 +329,8 @@ final class BrightnessService: @unchecked Sendable {
         return true
     }
 
-    private func writeDDC(_ value: Double, for display: DisplayInfo, request: UInt64, isFinal: Bool) {
+    private func writeDDC(_ value: Double, for display: DisplayInfo, request: UInt64, isFinal: Bool,
+                          isRetry: Bool = false) {
         let displayID = display.displayID
         guard let maximum = ddcMax[displayID] else {
             // Unknown range: read it before the first write (assuming 100 would cap a monitor
@@ -356,13 +357,13 @@ final class BrightnessService: @unchecked Sendable {
         DDCService.shared.writeAsync(displayID: displayID, command: Self.brightnessVCP, value: raw) { outcome in
             Task { @MainActor in
                 BrightnessService.shared.handleDDCWrite(outcome, value: value, displayID: displayID,
-                                                        request: request, isFinal: isFinal)
+                                                        request: request, isFinal: isFinal, isRetry: isRetry)
             }
         }
     }
 
     private func handleDDCWrite(_ outcome: DDCWriteOutcome, value: Double, displayID: CGDirectDisplayID,
-                                request: UInt64, isFinal: Bool) {
+                                request: UInt64, isFinal: Bool, isRetry: Bool) {
         switch outcome {
         case .superseded:
             return  // the newer write reports its own outcome
@@ -372,6 +373,14 @@ final class BrightnessService: @unchecked Sendable {
             // Only the newest request decides, and only at its final value (an animation's
             // earlier steps are followed by its last one).
             guard isFinal, requestIDs[displayID] == request else { return }
+            // DDC has worked on this monitor: one failed write is usually a busy monitor (its
+            // menu open, switching inputs, re-syncing after a mode change). Send the value once
+            // more before falling back to software dimming, which would stack on top of
+            // whatever the hardware is set to now.
+            if ddcWorks[displayID] == true && !isRetry {
+                retryDDCWrite(value, displayID: displayID, request: request)
+                return
+            }
             // Right after a display change or wake the monitor may still be waking up: dim in
             // software so the change shows, but leave DDC undetermined (the next successful
             // write clears the dimming).
@@ -388,13 +397,27 @@ final class BrightnessService: @unchecked Sendable {
         }
     }
 
+    /// Sends the newest request's final value once more after a second, unless a newer
+    /// request replaced it meanwhile.
+    private func retryDDCWrite(_ value: Double, displayID: CGDirectDisplayID, request: UInt64) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.requestIDs[displayID] == request,
+                  let display = self.display(for: displayID) else { return }
+            self.writeDDC(value, for: display, request: request, isFinal: true, isRetry: true)
+        }
+    }
+
     /// Records that DDC works. Software dimming left over from an earlier DDC failure would
-    /// stack on top of the hardware brightness, so it is cleared.
+    /// stack on top of the hardware brightness, so it is cleared on every success, not only
+    /// when the state changes: a failure in the grace period after a display change dims in
+    /// software while DDC stays marked as working.
     private func markDDCWorking(_ displayID: CGDirectDisplayID) {
-        guard ddcWorks[displayID] != true else { return }
-        ddcWorks[displayID] = true
-        lastSoftwareReprobe.removeValue(forKey: displayID)
-        publishControl(for: displayID)
+        if ddcWorks[displayID] != true {
+            ddcWorks[displayID] = true
+            lastSoftwareReprobe.removeValue(forKey: displayID)
+            publishControl(for: displayID)
+        }
         if effectiveSoftwareBrightness(for: displayID) != nil {
             clearSoftwareBrightness(for: displayID)
         }

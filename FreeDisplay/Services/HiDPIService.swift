@@ -16,6 +16,11 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
 
     private var refreshTask: Task<Void, Never>?
 
+    /// `isHiDPIEnabled` per monitor (vendor:product). The HiDPI row asks on every render of
+    /// its parent; this avoids reading the override file from disk each time. Dropped when
+    /// FreeDisplay changes the file and when the mode list is refreshed.
+    private var enabledCache: [String: Bool] = [:]
+
     private let overridesBase = URL(fileURLWithPath: "/Library/Displays/Contents/Resources/Overrides")
     /// Apple's overrides. A file in /Library replaces the one here for the same monitor, so a
     /// new file starts as a copy of it.
@@ -26,7 +31,11 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
 
     /// Whether the display's override plist lists HiDPI scale resolutions.
     func isHiDPIEnabled(vendor: UInt32, product: UInt32) -> Bool {
-        readPlist(at: overridePlistURL(vendor: vendor, product: product))?[Self.scaleResolutionsKey] != nil
+        let key = monitorKey(vendor: vendor, product: product)
+        if let cached = enabledCache[key] { return cached }
+        let enabled = readPlist(at: overridePlistURL(vendor: vendor, product: product))?[Self.scaleResolutionsKey] != nil
+        enabledCache[key] = enabled
+        return enabled
     }
 
     /// Enables HiDPI for an external display via plist override and clears any opt-out.
@@ -34,6 +43,7 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
     /// Returns nil on success, or an error string on failure.
     func enableHiDPI(vendor: UInt32, product: UInt32, nativeWidth: Int, nativeHeight: Int) -> String? {
         let url = overridePlistURL(vendor: vendor, product: product)
+        enabledCache.removeValue(forKey: monitorKey(vendor: vendor, product: product))
         var plist = readPlist(at: url) ?? readPlist(at: systemOverridePlistURL(vendor: vendor, product: product)) ?? [:]
         plist[Self.scaleResolutionsKey] = generateScaledModes(nativeWidth: nativeWidth, nativeHeight: nativeHeight)
         let err = writePlist(plist, to: url, vendor: vendor)
@@ -47,6 +57,7 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
     /// auto-enable doesn't turn it back on.
     func disableHiDPI(vendor: UInt32, product: UInt32) -> String? {
         let url = overridePlistURL(vendor: vendor, product: product)
+        enabledCache.removeValue(forKey: monitorKey(vendor: vendor, product: product))
         var err: String?
         if var plist = readPlist(at: url), plist[Self.scaleResolutionsKey] != nil {
             plist.removeValue(forKey: Self.scaleResolutionsKey)
@@ -75,6 +86,8 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
 
     /// Refreshes availableModes on the given DisplayInfo after enabling HiDPI.
     func refreshModes(for display: DisplayInfo) {
+        // The user may have changed overrides with another tool; read them again.
+        enabledCache.removeAll()
         refreshTask?.cancel()
         refreshTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)

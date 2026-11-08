@@ -41,6 +41,7 @@ final class DisplayManager: ObservableObject {
     private var autoArrangeTask: Task<Void, Never>?
     private var wakeTask: Task<Void, Never>?
     private var gammaTask: Task<Void, Never>?
+    private var modeReloadTask: Task<Void, Never>?
     /// Pending gamma reapply passes (absolute times), merged across triggers.
     private var gammaDeadlines: [Date] = []
     /// Recent gamma reapply passes, for the storm guard in `allowGammaPass`.
@@ -153,6 +154,24 @@ final class DisplayManager: ObservableObject {
         scheduleGammaReapply(after: [0.3, 2.0], reason: "display added")
     }
 
+    /// Re-reads every display's mode list, now and again 2 s later. A monitor behind a USB-C
+    /// adapter can show its full list only once the adapter has read the EDID and trained the
+    /// link, and a mode change can retrain it to a different list. A list loaded only when the
+    /// display appeared then misses rates and holds mode IDs that no longer exist.
+    private func reloadModeLists() {
+        modeReloadTask?.cancel()
+        modeReloadTask = Task { [weak self] in
+            for delay in [0.0, 2.0] {
+                if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                guard let self, !Task.isCancelled else { return }
+                for display in self.displays {
+                    await display.loadDetails()
+                }
+                self.refreshCurrentModes()
+            }
+        }
+    }
+
     /// Refreshes the current mode of every tracked display (after setMode / setMain events).
     func refreshCurrentModes() {
         for display in displays {
@@ -180,6 +199,13 @@ final class DisplayManager: ObservableObject {
     /// Moves only refresh geometry; the opt-in auto-arrange runs only for hot-plug and mode
     /// changes, so it never undoes a layout the user just set.
     func handleReconfiguration(_ flags: CGDisplayChangeSummaryFlags) {
+        // A monitor re-syncs after a mode change or (re)connection and ignores DDC for a
+        // moment. Start BrightnessService's grace window now, not after the debounce: a
+        // brightness change right after a resolution switch (keys, presets) must not be
+        // taken as proof that DDC doesn't work.
+        if !flags.isDisjoint(with: [.setModeFlag, .addFlag, .removeFlag, .enabledFlag, .disabledFlag]) {
+            BrightnessService.shared.noteTopologyChange()
+        }
         pendingFlags.formUnion(flags)
         reconfigTask?.cancel()
         reconfigTask = Task { [weak self] in
@@ -190,6 +216,9 @@ final class DisplayManager: ObservableObject {
             self.refreshDisplays()
             if !flags.isDisjoint(with: [.setModeFlag, .setMainFlag]) {
                 self.refreshCurrentModes()
+            }
+            if !flags.isDisjoint(with: [.addFlag, .removeFlag, .setModeFlag, .enabledFlag]) {
+                self.reloadModeLists()
             }
             // Completing any display configuration (arrangement, main display, mode, mirroring,
             // a display added or removed, the lid opened) makes macOS reload the profiles,
@@ -364,6 +393,11 @@ final class DisplayManager: ObservableObject {
 
         // Only auto-enable for 2K+ displays (width >= 2560 or total pixels >= 2560*1440)
         guard nativeW >= 2560 || (nativeW * nativeH >= 2560 * 1440) else { return }
+
+        // macOS already offers scaled HiDPI modes (larger than half the native size) for many
+        // monitors, 4K ones especially ("looks like 2560×1440"). Leave those alone; a 1440p
+        // monitor that only gets 1280×720 HiDPI still benefits from the override.
+        guard !display.availableModes.contains(where: { $0.isHiDPI && $0.width > nativeW / 2 }) else { return }
 
 #if DEBUG
         print("[DisplayManager] Auto-enabling HiDPI for \(display.name) (\(nativeW)×\(nativeH), vendor=\(vendor), product=\(product))")

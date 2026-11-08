@@ -82,23 +82,21 @@ final class PresetService: ObservableObject, @unchecked Sendable {
             // A mirror target's mode follows its source.
             guard !display.isBuiltin, !display.isMirrorTarget else { continue }
 
-            let targetMode = display.availableModes.first(where: {
-                $0.width == entry.width && $0.height == entry.height && $0.isHiDPI == entry.isHiDPI
-            }) ?? display.availableModes.first(where: {
-                $0.width == entry.width && $0.height == entry.height
-            })
-
-            if let mode = targetMode {
-                let current = display.currentDisplayMode
-                let alreadyActive = current?.width == mode.width
-                    && current?.height == mode.height
-                    && current?.isHiDPI == mode.isHiDPI
+            if let mode = Self.targetMode(for: entry, in: display.availableModes) {
+                let alreadyActive = display.currentDisplayMode.map { current in
+                    entry.refreshRate == nil
+                        ? current.width == mode.width && current.height == mode.height && current.isHiDPI == mode.isHiDPI
+                        : current.hasSameTiming(as: mode)
+                } ?? false
                 if !alreadyActive {
                     let ok = await ResolutionService.shared.setDisplayMode(mode, for: display.displayID)
-                    if ok { display.currentDisplayMode = mode }
+                    // The applied mode can differ from the requested one (renumbered list).
+                    if ok { display.refreshCurrentMode() }
                 }
             } else {
+#if DEBUG
                 print("[PresetService] No mode \(entry.width)×\(entry.height) hiDPI=\(entry.isHiDPI) for \(display.name)")
+#endif
             }
 
             // Brightness is stored 0.0–1.0; BrightnessService uses 0–100.
@@ -125,7 +123,20 @@ final class PresetService: ObservableObject, @unchecked Sendable {
         let savedMain = positions.first(where: { $0.value == .zero })?.key
         guard let mainID = savedMain ?? displays.first(where: { $0.isMain })?.displayID else { return }
         let ok = await ArrangementService.shared.apply(frames: frames, mainID: mainID)
+#if DEBUG
         if !ok { print("[PresetService] Applying arrangement failed") }
+#endif
+    }
+
+    /// The mode to apply for `entry`: its resolution (same HiDPI flag preferred), at the rate
+    /// closest to the saved one. Presets saved before rates were stored get the highest rate
+    /// (`modes` is sorted by rate descending within a resolution).
+    private static func targetMode(for entry: DisplayPresetEntry, in modes: [DisplayMode]) -> DisplayMode? {
+        let sameSize = modes.filter { $0.width == entry.width && $0.height == entry.height }
+        let sameKind = sameSize.filter { $0.isHiDPI == entry.isHiDPI }
+        let candidates = sameKind.isEmpty ? sameSize : sameKind
+        guard let rate = entry.refreshRate else { return candidates.first }
+        return candidates.min { abs($0.refreshRate - rate) < abs($1.refreshRate - rate) }
     }
 
     // MARK: - Capture
@@ -143,6 +154,9 @@ final class PresetService: ObservableObject, @unchecked Sendable {
                 width: mode?.width ?? display.initialPixelWidth,
                 height: mode?.height ?? display.initialPixelHeight,
                 isHiDPI: mode?.isHiDPI ?? false,
+                // Presets never change the built-in display's mode, so its rate isn't stored
+                // (it would only keep the "Current" badge from matching).
+                refreshRate: display.isBuiltin ? nil : mode?.refreshRate,
                 brightness: display.isBuiltin ? nil : display.brightness / 100.0,
                 arrangementX: display.bounds.origin.x,
                 arrangementY: display.bounds.origin.y
@@ -160,8 +174,10 @@ final class PresetService: ObservableObject, @unchecked Sendable {
         )
         let match = presets.first { preset in
             !preset.displays.isEmpty && preset.displays.allSatisfy { entry in
-                guard let mode = displaysByUUID[entry.displayUUID]?.currentDisplayMode else { return false }
-                return mode.width == entry.width && mode.height == entry.height && mode.isHiDPI == entry.isHiDPI
+                guard let mode = displaysByUUID[entry.displayUUID]?.currentDisplayMode,
+                      mode.width == entry.width, mode.height == entry.height, mode.isHiDPI == entry.isHiDPI
+                else { return false }
+                return entry.refreshRate.map { abs(mode.refreshRate - $0) < 0.01 } ?? true
             }
         }?.id
         if currentMatchID != match { currentMatchID = match }

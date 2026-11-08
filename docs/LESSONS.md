@@ -28,6 +28,9 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 - Apple Silicon has no `DisplayVendorID` anywhere in the IORegistry. A `DCPAVServiceProxy`'s parent is named `dispextN:dcpav-service-epic:…`; the display's identity is on the sibling `dispextN` → `IOMobileFramebufferShim` → `DisplayAttributes.ProductAttributes` (`LegacyManufacturerID`, `ProductID`, `SerialNumber`, `ProductName`). Never pair services with displays by sorted index when more than one of each is left: a Sidecar or virtual display with a lower ID got the monitor's service.
 - Vendor/model alone don't identify a monitor, and many report a placeholder serial (0x01010101). Match on a score (vendor, product, a real serial, `NSScreen.localizedName`), not on vendor/model equality.
 - Don't probe DDC with an unsolicited I2C read: monitors that reject it, or are briefly busy, silently drop out.
+- A mode change or (re)connection makes a monitor ignore DDC for a moment while it re-syncs. Treat it like a topology change (`BrightnessService.noteTopologyChange`), or a brightness change right after a resolution switch "proves" DDC broken.
+- A monitor whose DDC has worked misses commands now and then (menu open, input switch). Retry the final value once before falling back to software dimming, which stacks on whatever the hardware is set to.
+- Clearing leftover software dimming must run on every DDC success, not only when the DDC state changes: the grace path dims in software while DDC stays marked as working (`markDDCWorking` once returned early and left the dimming on).
 - Coalesce DDC writes (latest value wins) and keep commands to a display ≥ 50 ms apart; monitors drop faster ones, and a queue of stale writes makes sliders and keys lag.
 - `DisplayServicesGetBrightness` succeeds only for displays with a native backlight (built-in, Studio Display, XDR); other monitors return 1000. Use it to pick the native path for Apple externals.
 - `CGDisplayIOServicePort` is imported as unavailable and deprecated: resolve it with `dlsym` (`CGHelpers.framebufferPort`), never bind it. It returns the IOFramebuffer itself (Intel), not a child.
@@ -46,6 +49,7 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 - Pass `self` to long-lived C callbacks with `Unmanaged.passRetained`, and `release()` on unregister.
 - Keep service state on the main actor (`BrightnessService`, `GammaService`) and lock only what other threads really touch (`DDCService` caches, the event tap's display set).
 - CGDirectDisplayIDs get reused by other monitors. Compare identity on refresh (`DisplayInfo.isSameMonitor`) and drop per-ID memory (`forgetDisplay`), or one monitor's dimming and adjustments land on another and get saved under its UUID.
+- Mode IDs aren't stable on one display either: an adapter retraining the link or a reconnect renumbers them. Verify a mode change, resolve a saved mode and mark the active one by timing (`DisplayMode.hasSameTiming`), never by ID alone.
 - Mode IDs are per display. Never look up one display's mode ID on another (the old mirror redirect applied random modes to the source).
 - Auto brightness must back off after a manual change (30 s cooldown).
 - Set `NSWindow.isReleasedWhenClosed = false` for windows you keep in a dictionary.

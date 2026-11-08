@@ -1,7 +1,12 @@
 import SwiftUI
 
 struct DisplayModeListView: View {
-    @ObservedObject var display: DisplayInfo
+    /// Not observed: brightness ticks would re-render the whole list. The mode-related fields
+    /// are mirrored into state below.
+    let display: DisplayInfo
+    @State private var modes: [DisplayMode]
+    @State private var currentMode: DisplayMode?
+    @State private var isMirrorTarget: Bool
     @State private var isSwitching: Bool = false
     @State private var flashModeID: Int32? = nil
     @State private var switchingModeID: Int32? = nil
@@ -9,16 +14,20 @@ struct DisplayModeListView: View {
     @State private var errorMessage: String?
     @State private var groupCache = ModeGroupCache()
 
-    private var currentMode: DisplayMode? { display.currentDisplayMode }
+    init(display: DisplayInfo) {
+        self.display = display
+        _modes = State(initialValue: display.availableModes)
+        _currentMode = State(initialValue: display.currentDisplayMode)
+        _isMirrorTarget = State(initialValue: display.isMirrorTarget)
+    }
 
-    /// Grouped only when the mode list changes, not on every render (each brightness tick
-    /// re-renders views observing the display).
+    /// Grouped only when the mode list or the active mode changes, not on every render.
     private var resolutionGroups: [ResolutionGroup] {
-        groupCache.groups(for: display.availableModes, using: Self.groups(from:))
+        groupCache.groups(for: modes, currentID: currentMode?.id, using: Self.groups(from:currentID:))
     }
 
     /// Group modes by (resolution + HiDPI), sorted by resolution descending.
-    private static func groups(from modes: [DisplayMode]) -> [ResolutionGroup] {
+    private static func groups(from modes: [DisplayMode], currentID: Int32?) -> [ResolutionGroup] {
         let base = modes.filter {
             $0.width >= 1280 && $0.height >= 720
         }
@@ -31,7 +40,8 @@ struct DisplayModeListView: View {
         }
 
         return grouped.map { (key, modes) in
-            let sorted = modes.sorted { $0.refreshRate > $1.refreshRate }
+            let sorted = withoutDuplicateTimings(modes, keeping: currentID)
+                .sorted { $0.refreshRate > $1.refreshRate }
             return ResolutionGroup(
                 width: sorted[0].width,
                 height: sorted[0].height,
@@ -45,6 +55,21 @@ struct DisplayModeListView: View {
             if lhs.isHiDPI != rhs.isHiDPI { return lhs.isHiDPI }
             return false
         }
+    }
+
+    /// Drops modes with the same timing as an earlier one (HDMI sinks can list one timing
+    /// twice under different IDs, e.g. at another color depth), which would show as two
+    /// identical rate buttons. The active mode is the one kept when it is a duplicate.
+    private static func withoutDuplicateTimings(_ modes: [DisplayMode], keeping currentID: Int32?) -> [DisplayMode] {
+        var kept: [DisplayMode] = []
+        for mode in modes {
+            if let index = kept.firstIndex(where: { $0.hasSameTiming(as: mode) }) {
+                if mode.id == currentID { kept[index] = mode }
+            } else {
+                kept.append(mode)
+            }
+        }
+        return kept
     }
 
     /// Compact: show top 4 groups
@@ -72,7 +97,7 @@ struct DisplayModeListView: View {
             .padding(.top, 6)
             .padding(.bottom, 2)
 
-            if display.isMirrorTarget {
+            if isMirrorTarget {
                 // A mirror target's mode follows its source; mode IDs of one display mean
                 // nothing on another.
                 Text(L("Bu ekran başka bir ekranı yansıtıyor. Çözünürlüğü kaynak ekrandan değiştirin.",
@@ -141,6 +166,9 @@ struct DisplayModeListView: View {
                 .transition(Disclosure.content)
             }
         }
+        .onReceive(display.$availableModes) { if modes != $0 { modes = $0 } }
+        .onReceive(display.$currentDisplayMode) { if currentMode != $0 { currentMode = $0 } }
+        .onReceive(display.$isMirrorTarget) { if isMirrorTarget != $0 { isMirrorTarget = $0 } }
     }
 
     // MARK: - Actions
@@ -148,7 +176,8 @@ struct DisplayModeListView: View {
     private func switchTo(_ mode: DisplayMode) {
         guard !isSwitching else { return }
 
-        if mode.id == currentMode?.id {
+        // Already active: by ID, or by timing when the list was renumbered.
+        if let current = currentMode, mode.id == current.id || mode.hasSameTiming(as: current) {
             withAnimation(.easeInOut(duration: 0.15)) { flashModeID = mode.id }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 600_000_000)
@@ -161,11 +190,9 @@ struct DisplayModeListView: View {
         switchingModeID = mode.id
         let displayID = display.displayID
         Task { @MainActor in
-            var success = await ResolutionService.shared.setDisplayMode(mode, for: displayID)
-            if !success {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                success = await ResolutionService.shared.setDisplayMode(mode, for: displayID)
-            }
+            // No second attempt here: setDisplayMode already falls back once, and each extra
+            // attempt is another mode change (a blank screen behind an adapter).
+            let success = await ResolutionService.shared.setDisplayMode(mode, for: displayID)
             if success {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 display.refreshCurrentMode()
@@ -185,16 +212,19 @@ struct DisplayModeListView: View {
 
 // MARK: - Data model
 
-/// Remembers the groups for the last mode list (a reference, so reading it in `body` doesn't
-/// trigger a re-render).
+/// Remembers the groups for the last mode list and active mode (a reference, so reading it in
+/// `body` doesn't trigger a re-render).
 private final class ModeGroupCache {
     private var modes: [DisplayMode]?
+    private var currentID: Int32?
     private var groups: [ResolutionGroup] = []
 
-    func groups(for modes: [DisplayMode], using makeGroups: ([DisplayMode]) -> [ResolutionGroup]) -> [ResolutionGroup] {
-        if self.modes != modes {
+    func groups(for modes: [DisplayMode], currentID: Int32?,
+                using makeGroups: ([DisplayMode], Int32?) -> [ResolutionGroup]) -> [ResolutionGroup] {
+        if self.modes != modes || self.currentID != currentID {
             self.modes = modes
-            groups = makeGroups(modes)
+            self.currentID = currentID
+            groups = makeGroups(modes, currentID)
         }
         return groups
     }
@@ -226,7 +256,7 @@ private struct ResolutionRow: View {
     @State private var showRates = false
 
     private var isCurrent: Bool {
-        group.modes.contains { $0.id == currentMode?.id }
+        activeMode != nil
     }
 
     private var isAnySwitching: Bool {
@@ -237,9 +267,12 @@ private struct ResolutionRow: View {
         group.modes.contains { $0.id == flashModeID }
     }
 
-    /// The active mode within this group (if current resolution matches)
+    /// The active mode within this group: matched by ID, else by timing (a renumbered list
+    /// can give the active mode a new ID before this list is reloaded).
     private var activeMode: DisplayMode? {
-        group.modes.first { $0.id == currentMode?.id }
+        guard let currentMode else { return nil }
+        return group.modes.first { $0.id == currentMode.id }
+            ?? group.modes.first { $0.hasSameTiming(as: currentMode) }
     }
 
     var body: some View {
@@ -334,12 +367,14 @@ private struct RefreshRatePicker: View {
     let onSelect: (DisplayMode) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(L("Yenileme Hızı", "Refresh Rate"))
                 .font(.caption2)
                 .foregroundColor(.secondary)
 
-            HStack(spacing: 2) {
+            // Wraps: HDMI monitors often list ten or more rates, which a single row would
+            // squeeze into truncated, unreadable pills.
+            FlowLayout(spacing: 2) {
                 ForEach(modes) { mode in
                     RatePill(
                         mode: mode,
@@ -353,6 +388,44 @@ private struct RefreshRatePicker: View {
             .background(Color.primary.opacity(0.06))
             .cornerRadius(6)
         }
+    }
+}
+
+/// Places subviews left to right at their ideal size, starting a new row when the next one
+/// doesn't fit the proposed width.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = layout(subviews, maxWidth: proposal.width ?? .infinity)
+        let width = frames.map(\.maxX).max() ?? 0
+        let height = frames.map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = layout(subviews, maxWidth: bounds.width)
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func layout(_ subviews: Subviews, maxWidth: CGFloat) -> [CGRect] {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return frames
     }
 }
 

@@ -4,6 +4,21 @@ All notable changes to FreeDisplay are documented here.
 
 ---
 
+## Unreleased
+
+- **Monitors behind USB-C adapters**: the mode list now reloads whenever displays change, and again a moment later, so refresh rates a monitor reports only after its adapter has finished connecting show up without pressing refresh. Picking a rate whose mode was renumbered applies the closest rate instead of the first mode of that size. A mode change that reports an error but did apply is no longer forced a second and third time (each attempt blanked the screen behind an adapter). Waking from sleep restores the previous resolution and rate by what they are, not by a mode number the adapter may have reassigned
+- **Refresh rates are readable**: 60 Hz and 59.94 Hz (and similar pairs) are labeled separately instead of both showing "60Hz", and the rate buttons wrap onto more rows instead of being squeezed into truncated labels when a monitor lists many rates
+- **Brightness no longer stays dimmed by mistake**: when a DDC monitor missed one brightness command (right after waking, connecting or changing resolution), FreeDisplay dimmed it in software to show the change, and that dimming could stay on top of the monitor's own brightness until the app was restarted. It is now cleared as soon as the monitor answers again
+- **DDC monitors stay on hardware control**: a monitor whose DDC works no longer drops to software dimming after one missed command (its menu open, switching inputs, re-syncing). The value is sent once more a second later, and only a second miss switches to software dimming. Changing brightness right after a resolution change no longer switches the monitor to software control
+- **Presets remember the refresh rate**: a preset now applies the rate it was saved with instead of the highest rate of that resolution, and the "Current" badge takes the rate into account. Presets saved by earlier versions work as before
+- **Mode changes are confirmed by what is shown**: after a mode change behind an adapter, FreeDisplay checks the resolution and rate that are now active instead of a mode number the adapter may have reassigned, so a change that did apply is reported as done and the fallback can no longer apply a different mode
+- **No duplicate refresh rates**: a monitor that lists the same rate twice (HDMI, at different color depths) shows it once, and the active mode stays highlighted after the monitor renumbers its modes
+- **HiDPI is not forced where macOS already scales**: new monitors that already offer scaled HiDPI modes (4K monitors, for example) no longer get an automatic HiDPI override; 1440p monitors still do
+- **Lighter panel**: the mode list no longer redraws on every brightness step, the HiDPI row no longer reads a file from disk on every redraw, and the combined brightness slider shows the built-in display's current brightness when the panel opens
+- **Diagnostics**: `swift scripts/display-diagnostics.swift` prints each display's identity, modes and link details (`--ddc` also tests a DDC read) for bug reports
+
+---
+
 ## v2.3 (2026-10-07)
 
 Fixes and speed-ups from a full review of every file.

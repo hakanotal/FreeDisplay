@@ -32,7 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 otherInstances.forEach { $0.terminate() }
                 replacedInstances = otherInstances
             } else {
+#if DEBUG
                 print("[FreeDisplay] Another instance is already running, exiting.")
+#endif
                 NSApp.terminate(nil)
                 return
             }

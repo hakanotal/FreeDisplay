@@ -191,6 +191,14 @@ struct CombinedBrightnessView: View {
         .padding(.vertical, 6)
         // Follow changes made with the keys, auto brightness, presets or the per-display sliders.
         .onAppear { average.track(displays) }
+        // macOS changes backlit displays behind FreeDisplay's back (its own keys, ambient
+        // light). Re-read those on open; the read is cheap. DDC monitors are left alone so
+        // opening the panel doesn't cost an I2C read per monitor.
+        .task {
+            for display in displays where display.isBuiltin || display.brightnessControl == .native {
+                await BrightnessService.shared.refreshBrightness(for: display)
+            }
+        }
         .onChange(of: displays.map(\.displayID)) { _, _ in average.track(displays) }
         .onReceive(average.$value) { value in
             if !isDragging, let value, abs(value - combinedBrightness) >= 1 {

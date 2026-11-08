@@ -41,6 +41,8 @@ FreeDisplay is the sibling of [FreeAudio](https://github.com/hakanotal/FreeAudio
 - **Right monitor, smoother brightness (v2.3)** — monitors are recognized by their own identity, so with several screens (or a virtual, Sidecar or AirPlay one) brightness never drives the wrong display; DDC sliders and brightness keys keep up without lag; Studio Display and Pro Display XDR use their own backlight
 - **Night mode stays on (v2.3)** — arranging displays, opening the lid, switching the color profile and waking no longer drop night mode, dimming or image adjustments, and calibrated profiles are kept
 - **Snappier menu (v2.3)** — sections open instantly like in FreeAudio, the panel opens at its final size, and a new app icon matches FreeAudio's
+- **Adapters and HDMI (v2.4)** — monitors behind USB-C adapters show all their refresh rates and switch modes with one blank instead of three; 59.94 Hz and 60 Hz are told apart, rate buttons wrap, and presets bring back the refresh rate they were saved with
+- **Steadier DDC brightness (v2.4)** — a monitor that misses one command (menu open, waking, changing resolution) keeps hardware brightness instead of dropping to software dimming, and leftover dimming never sticks
 
 ---
 

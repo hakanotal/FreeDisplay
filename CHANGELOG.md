@@ -4,7 +4,9 @@ All notable changes to FreeDisplay are documented here.
 
 ---
 
-## Unreleased
+## v2.4 (2026-11-08)
+
+Monitors behind USB-C adapters and HDMI, steadier DDC brightness, presets that keep their refresh rate.
 
 - **Monitors behind USB-C adapters**: the mode list now reloads whenever displays change, and again a moment later, so refresh rates a monitor reports only after its adapter has finished connecting show up without pressing refresh. Picking a rate whose mode was renumbered applies the closest rate instead of the first mode of that size. A mode change that reports an error but did apply is no longer forced a second and third time (each attempt blanked the screen behind an adapter). Waking from sleep restores the previous resolution and rate by what they are, not by a mode number the adapter may have reassigned
 - **Refresh rates are readable**: 60 Hz and 59.94 Hz (and similar pairs) are labeled separately instead of both showing "60Hz", and the rate buttons wrap onto more rows instead of being squeezed into truncated labels when a monitor lists many rates

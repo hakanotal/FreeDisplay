@@ -80,6 +80,17 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 - Don't make IOKit/CG calls in `body`; load them in `.task`/`onAppear`.
 - `flag = true; syncWork(); flag = false` never renders the intermediate state. Use async.
 
+## Signing & updates
+
+- An ad-hoc signature's designated requirement is its cdhash, which changes every build: macOS then forgets TCC grants (Accessibility, PostEvent, ListenEvent) after each update. Sign with one self-signed certificate (`certificate leaf = H"…"` requirement) and grants survive. No Apple Developer account needed.
+- `codesign` accepts an untrusted self-signed identity from a dedicated keychain (`--keychain`) after `set-key-partition-list`; no trust settings, no prompts. `codesign -dv` shows no `Authority=` line for it: check `codesign -d -r-` instead.
+- Create PKCS#12 files with `/usr/bin/openssl` (LibreSSL). Homebrew's OpenSSL 3 writes ones the keychain rejects ("MAC verification failed"). Exporting a private key from a keychain always shows a GUI confirmation: write the backup when generating the key.
+- An active event tap rests on the Accessibility grant ("Device Control and Data Access" on macOS 27); WindowServer's PostEvent/ListenEvent checks are derived from it ("service policy") and `CGRequestPostEventAccess` never prompts. Records from an earlier signature fail with "Failed to match existing code requirement" and flipping the switch doesn't repair them: `tccutil reset` the app's own Accessibility/PostEvent/ListenEvent records, then `AXIsProcessTrustedWithOptions(prompt: true)` for a fresh entry and the system prompt.
+- An app may not read a mounted disk image (a removable volume, TCC-protected): `contentsOfDirectory` fails with EPERM. Ship updates as a `ditto -c -k --keepParent` zip and unpack with `ditto -x -k`.
+- Files the app downloads itself (URLSession) aren't quarantined: no Gatekeeper prompt for the updated app. Use an ephemeral, cache-free session: a revalidated cached request can come back as 304.
+- launchd's first start of a newly written executable is refused (AMFI "Launch Constraint Violation", ASP "Security policy would not allow process"); syspolicyd evaluates it right after and the KeepAlive retry 10 s later works. LaunchServices launches (`NSWorkspace.openApplication`) pass on the first try: relaunch updates through LaunchServices, not `launchctl kickstart`.
+- Children of a launchd agent die with it: a helper process can't relaunch the app after it quits. Let the new copy replace the old one instead (AppDelegate's hand-over).
+
 ## Build
 
 - After changing `project.yml` or adding files, run `xcodegen generate`.

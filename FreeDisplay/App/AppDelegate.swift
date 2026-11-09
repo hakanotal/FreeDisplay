@@ -26,9 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         var replacedInstances: [NSRunningApplication] = []
         if !otherInstances.isEmpty {
-            if LaunchService.isManagedLaunch {
-                // Started by the launchd agent (login / crash restart / hand-over): replace the
-                // manually opened copy so the supervised instance is the one that keeps running.
+            if LaunchService.isManagedLaunch || UpdateService.isRelaunchAfterUpdate {
+                // Started by the launchd agent (login / crash restart / hand-over), or the new
+                // version an update just installed: replace the running copy.
                 otherInstances.forEach { $0.terminate() }
                 replacedInstances = otherInstances
             } else {
@@ -48,7 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // After a hand-over the agent's instance replaces this one within moments; starting
             // services meanwhile would only flash brightness and night mode. Start anyway if
             // it never arrives.
-            if LaunchService.shared.prepareAtLaunch() {
+            // A copy started by the updater keeps running; the agent starts it at next login.
+            if !UpdateService.isRelaunchAfterUpdate, LaunchService.shared.prepareAtLaunch() {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
             self.startServices()
@@ -61,8 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notificationObservers.forEach { NotificationCenter.default.removeObserver($0) }
         BrightnessKeyService.shared.stop()
         BrightnessService.shared.flushPendingWrites()
-        // Give every display FreeDisplay changed its profile's own transfer function back.
-        GammaService.shared.restoreSystemCurves()
+        // Give every display FreeDisplay changed its profile's own transfer function back,
+        // unless the updated version is taking over (it re-applies them; no flash).
+        if UpdateService.shared.isRelaunching {
+            GammaService.shared.flushPendingSaves()
+        } else {
+            GammaService.shared.restoreSystemCurves()
+        }
         VirtualDisplayService.shared.destroyAll()
     }
 
@@ -125,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if SettingsService.shared.checkUpdatesOnLaunch {
             Task { await UpdateService.shared.checkForUpdates() }
         }
+        UpdateService.shared.startPeriodicChecks()
     }
 
     private static func waitForTermination(of apps: [NSRunningApplication], timeout: TimeInterval) async {

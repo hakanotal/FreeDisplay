@@ -14,7 +14,8 @@ xcodegen generate          # after editing project.yml or adding files
 xcodebuild -scheme FreeDisplay -configuration Debug build 2>&1 | tail -5
 ./scripts/build-app-clt.sh # without Xcode: universal app with the Command Line Tools
 ./scripts/build-dmg.sh     # Release app + DMG in build/ (Xcode or CLT)
-./scripts/release.sh       # DMG + GitHub release; notes from the CHANGELOG section
+./scripts/release.sh       # DMG + zip + GitHub release; notes from the CHANGELOG section
+./scripts/setup-signing.sh # once per Mac: signing certificate (releases require it; --import the backup)
 ```
 
 There is no automated test suite. DDC, HiDPI and brightness changes must be checked on a real external display.
@@ -45,6 +46,7 @@ There is no automated test suite. DDC, HiDPI and brightness changes must be chec
 - Long-lived C callbacks: `Unmanaged.passRetained(self)` + `release()` on unregister. Never `passUnretained`.
 - HiDPI uses plist overrides in `/Library/Displays/Contents/Resources/Overrides/` (admin via `NSAppleScript`). Never use `CGConfigureDisplayMirrorOfDisplay` for HiDPI. Never set `DisplayProductName`.
 - Private frameworks: `dlopen` + `dlsym`, never `@_silgen_name`.
+- Releases must be signed with the "FreeDisplay Code Signing" certificate: installed copies only accept updates that satisfy their designated requirement. Never commit the certificate or its backup.
 - `CGVirtualDisplay`: non-zero `vendorID`, create on the main thread. Bridging-header names follow Chromium's `virtual_display_mac_util.mm`.
 - Match IOKit services to displays only through DDCService's scored matcher (framebuffer `ProductAttributes` vs vendor/model/real serial + `NSScreen.localizedName`); never by vendor/model equality alone or by sorted index. Use `NSScreen.localizedName` for names. DDC may be unavailable, so the UI must degrade gracefully.
 - Per-ID in-memory state must be dropped in the service's `forgetDisplay(_:)` (display IDs get reused by other monitors).

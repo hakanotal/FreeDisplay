@@ -1,5 +1,7 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
+import os
 
 // MARK: - C Event Tap Callback
 
@@ -16,19 +18,63 @@ private func brightnessKeyEventCallback(
     return service.handleEvent(type: type, event: event)
 }
 
+// MARK: - BrightnessKeyTarget
+
+/// Which displays the keyboard's brightness keys control (Settings → Brightness keys).
+enum BrightnessKeyTarget: String, CaseIterable, Sendable {
+    /// The display under the pointer: external displays through FreeDisplay, the built-in
+    /// panel through macOS.
+    case pointer
+    /// Always the built-in panel: macOS handles every key press.
+    case builtin
+    /// Every external display FreeDisplay controls, together.
+    case externals
+    /// The external displays through FreeDisplay and the built-in panel through macOS.
+    case all
+
+    var label: String {
+        switch self {
+        case .pointer: return L("İmlecin olduğu ekran", "Display under pointer")
+        case .builtin: return L("Dahili ekran", "Built-in display")
+        case .externals: return L("Harici ekranlar", "External displays")
+        case .all: return L("Tüm ekranlar", "All displays")
+        }
+    }
+}
+
 // MARK: - BrightnessKeyService
 
-/// Intercepts macOS brightness keys and routes them to the display under the mouse cursor.
-/// When the cursor is on an external display FreeDisplay controls, the key event is consumed
-/// and that display's brightness is adjusted via BrightnessService. Otherwise (built-in panel,
-/// Sidecar, AirPlay, virtual displays) the event passes through and macOS handles it.
+/// Intercepts macOS brightness keys and routes them according to `BrightnessKeyTarget`. By
+/// default they go to the display under the mouse cursor: on an external display FreeDisplay
+/// controls, the key event is consumed and that display's brightness is adjusted via
+/// BrightnessService. Otherwise (built-in panel, Sidecar, AirPlay, virtual displays) the event
+/// passes through and macOS handles it.
 ///
 /// The tap runs on a dedicated thread: it filters every media key in the session, so it must
 /// never wait for a busy main thread (macOS would stall all media keys, then disable the tap).
 @MainActor
-final class BrightnessKeyService: @unchecked Sendable {
+final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
     static let shared = BrightnessKeyService()
     private init() {}
+
+    private nonisolated static let targetDefaultsKey = "fd.brightnessKeys.target"
+
+    /// False while macOS hasn't granted the permission the tap needs (Accessibility; called
+    /// Device Control and Data Access on macOS 27). Settings shows a hint then.
+    @Published private(set) var isTapActive = false
+
+    /// Which displays the keys control. Saved; read by the tap thread through `tapLock`.
+    @Published var target: BrightnessKeyTarget = BrightnessKeyService.savedTarget() {
+        didSet {
+            UserDefaults.standard.set(target.rawValue, forKey: Self.targetDefaultsKey)
+            let target = self.target
+            tapLock.withLock { tapTarget = target }
+        }
+    }
+
+    private nonisolated static func savedTarget() -> BrightnessKeyTarget {
+        UserDefaults.standard.string(forKey: targetDefaultsKey).flatMap(BrightnessKeyTarget.init(rawValue:)) ?? .pointer
+    }
 
     // MARK: - NX Media Key Constants
 
@@ -46,6 +92,7 @@ final class BrightnessKeyService: @unchecked Sendable {
 
     private nonisolated let tapLock = NSLock()
     private nonisolated(unsafe) var managedDisplayIDs: Set<CGDirectDisplayID> = []
+    private nonisolated(unsafe) var tapTarget: BrightnessKeyTarget = BrightnessKeyService.savedTarget()
     private nonisolated(unsafe) var tapPort: CFMachPort?
     private nonisolated(unsafe) var tapRunLoop: CFRunLoop?
 
@@ -77,7 +124,11 @@ final class BrightnessKeyService: @unchecked Sendable {
             userInfo: retained.toOpaque()
         ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             retained.release()
+            if accessibilityObserver == nil {
+                Self.log.error("Brightness-key event tap refused (no Accessibility / Device Control permission)")
+            }
             waitForAccessibility()
+            requestPermissionsOncePerVersion()
             return
         }
 
@@ -97,6 +148,8 @@ final class BrightnessKeyService: @unchecked Sendable {
         thread.qualityOfService = .userInteractive
         thread.start()
         tapThread = thread
+        isTapActive = true
+        Self.log.info("Brightness-key event tap installed")
 #if DEBUG
         print("[BrightnessKeyService] Event tap installed")
 #endif
@@ -115,6 +168,7 @@ final class BrightnessKeyService: @unchecked Sendable {
         }
         if let runLoop { CFRunLoopStop(runLoop) }
         tapThread = nil
+        isTapActive = false
         selfRetained?.release()
         selfRetained = nil
     }
@@ -125,6 +179,81 @@ final class BrightnessKeyService: @unchecked Sendable {
     }
 
     // MARK: - Accessibility
+
+    /// Where the permission is in System Settings (the Accessibility list was renamed in
+    /// macOS 27).
+    static var permissionSettingsPath: String {
+        if ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) {
+            return L("Gizlilik ve Güvenlik → Aygıt Denetimi ve Veri Erişimi",
+                     "Privacy & Security → Device Control and Data Access")
+        }
+        return L("Gizlilik ve Güvenlik → Erişilebilirlik", "Privacy & Security → Accessibility")
+    }
+
+    /// The "Open" button next to the permission hint: asks macOS for both permissions and opens
+    /// the System Settings page. The tap starts as soon as they are granted.
+    ///
+    /// Records left by an earlier build with another signature (every ad-hoc build, i.e. all
+    /// versions before 2.4) make macOS deny the tap without asking, and turning FreeDisplay on in
+    /// the list only updates the Accessibility record, not these two. So when the tap still
+    /// can't start, FreeDisplay's own PostEvent and ListenEvent records are cleared first, and
+    /// macOS asks again.
+    func openPermissionSettings() {
+        start()
+        guard tapThread == nil else { return }
+        requestPermissions()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        start()
+    }
+
+    private static let permissionRequestBuildKey = "fd.brightnessKeys.permissionRequestBuild"
+    private nonisolated static let log = Logger(subsystem: "com.freedisplay.app", category: "keys")
+
+    /// The first time a build can't start the tap, ask right away instead of waiting for the
+    /// Settings button: without its own request macOS only denies the tap silently (an
+    /// undecided or outdated record never shows a prompt by itself). Once per build, so a user
+    /// who declined isn't asked at every launch.
+    private func requestPermissionsOncePerVersion() {
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        guard UserDefaults.standard.string(forKey: Self.permissionRequestBuildKey) != build else { return }
+        UserDefaults.standard.set(build, forKey: Self.permissionRequestBuildKey)
+        requestPermissions()
+    }
+
+    /// Clears FreeDisplay's own permission records and asks again. The active event tap rests on
+    /// the Accessibility grant (Device Control and Data Access on macOS 27); macOS derives the
+    /// PostEvent and ListenEvent checks from it ("service policy") and won't prompt for those
+    /// directly. Records an earlier build with another signature left behind (every ad-hoc
+    /// build, i.e. all versions before 2.4) keep failing even after the user flips the switch,
+    /// so they are removed, and the Accessibility request shows the system prompt with its
+    /// "Open System Settings" button and a fresh entry in the list.
+    private func requestPermissions() {
+        for service in ["Accessibility", "PostEvent", "ListenEvent"] {
+            Self.resetPermissionRecord(service)
+        }
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        _ = CGRequestListenEventAccess()
+    }
+
+    /// `tccutil reset <service> <this app's bundle ID>`: only FreeDisplay's own record.
+    private static func resetPermissionRecord(_ service: String) {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = ["reset", service, bundleID]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()  // returns at once
+        } catch {
+#if DEBUG
+            print("[BrightnessKeyService] tccutil reset \(service) failed: \(error)")
+#endif
+        }
+    }
 
     private func waitForAccessibility() {
         if accessibilityObserver == nil {
@@ -185,31 +314,54 @@ final class BrightnessKeyService: @unchecked Sendable {
         guard keyCode == Self.brightnessUpKey || keyCode == Self.brightnessDownKey,
               isKeyDown else { return passThrough }
 
+        let (target, managed) = tapLock.withLock { (tapTarget, managedDisplayIDs) }
+        guard target != .builtin, !managed.isEmpty else { return passThrough }
+
         // The display under the pointer (global CG coordinates). A fresh event carries the
         // current pointer location.
         let location = CGEvent(source: nil)?.location ?? event.location
-        var displayID: CGDirectDisplayID = 0
+        var pointerDisplay: CGDirectDisplayID = 0
         var count: UInt32 = 0
-        guard CGGetDisplaysWithPoint(location, 1, &displayID, &count) == .success, count > 0,
-              tapLock.withLock({ managedDisplayIDs.contains(displayID) }) else { return passThrough }
+        if CGGetDisplaysWithPoint(location, 1, &pointerDisplay, &count) != .success || count == 0 {
+            pointerDisplay = kCGNullDirectDisplay
+        }
+
+        let displays: [CGDirectDisplayID]
+        switch target {
+        case .builtin:
+            return passThrough
+        case .pointer:
+            guard managed.contains(pointerDisplay) else { return passThrough }
+            displays = [pointerDisplay]
+        case .externals, .all:
+            displays = managed.sorted()
+        }
 
         let up = keyCode == Self.brightnessUpKey
-        let target = displayID
+        let hudDisplay = displays.contains(pointerDisplay) ? pointerDisplay : displays[0]
+        // In "all" mode macOS adjusts the built-in panel (and shows its own indicator there):
+        // only show ours when the pointer is on one of the external displays.
+        let showsHUD = target != .all || displays.contains(pointerDisplay)
         Task { @MainActor in
-            BrightnessKeyService.shared.adjustBrightness(of: target, up: up)
+            BrightnessKeyService.shared.adjustBrightness(of: displays, up: up,
+                                                         hudDisplay: showsHUD ? hudDisplay : nil)
         }
-        // Consume the event so macOS doesn't also adjust the built-in display.
-        return nil
+        // Consume the event so macOS doesn't also adjust the built-in display, except in
+        // "all" mode, where macOS adjusts the built-in display itself.
+        return target == .all ? passThrough : nil
     }
 
-    private func adjustBrightness(of displayID: CGDirectDisplayID, up: Bool) {
-        guard let display = DisplayManagerAccessor.shared.displays.first(where: { $0.displayID == displayID }) else { return }
-        // Step from where an animation is heading, so fast presses and key repeat add up.
-        let base = BrightnessService.shared.targetBrightness(for: display)
-        let newBrightness = max(0.0, min(100.0, base + (up ? Self.brightnessStep : -Self.brightnessStep)))
-        BrightnessService.shared.setBrightnessSmooth(newBrightness, for: display)
-        if let screen = NSScreen.screen(for: displayID) {
-            BrightnessHUDService.shared.show(brightness: newBrightness, on: screen)
+    private func adjustBrightness(of displayIDs: [CGDirectDisplayID], up: Bool, hudDisplay: CGDirectDisplayID?) {
+        let displays = DisplayManagerAccessor.shared.displays
+        for displayID in displayIDs {
+            guard let display = displays.first(where: { $0.displayID == displayID }) else { continue }
+            // Step from where an animation is heading, so fast presses and key repeat add up.
+            let base = BrightnessService.shared.targetBrightness(for: display)
+            let newBrightness = max(0.0, min(100.0, base + (up ? Self.brightnessStep : -Self.brightnessStep)))
+            BrightnessService.shared.setBrightnessSmooth(newBrightness, for: display)
+            if displayID == hudDisplay, let screen = NSScreen.screen(for: displayID) {
+                BrightnessHUDService.shared.show(brightness: newBrightness, on: screen)
+            }
         }
     }
 }

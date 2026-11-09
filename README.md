@@ -42,6 +42,8 @@ FreeDisplay is the sibling of [FreeAudio](https://github.com/hakanotal/FreeAudio
 - **Night mode stays on (v2.3)** — arranging displays, opening the lid, switching the color profile and waking no longer drop night mode, dimming or image adjustments, and calibrated profiles are kept
 - **Snappier menu (v2.3)** — sections open instantly like in FreeAudio, the panel opens at its final size, and a new app icon matches FreeAudio's
 - **Adapters and HDMI (v2.4)** — monitors behind USB-C adapters show all their refresh rates and switch modes with one blank instead of three; 59.94 Hz and 60 Hz are told apart, rate buttons wrap, and presets bring back the refresh rate they were saved with
+- **One-click updates (v2.4)** — "Update" in the menu downloads, checks and installs the new version and restarts FreeDisplay: no DMG, no Gatekeeper prompt, and the brightness-key permission stays granted
+- **Brightness keys your way (v2.4)** — Settings → Brightness keys: the display under the pointer (default), the built-in display, all external displays, or all displays together
 - **Steadier DDC brightness (v2.4)** — a monitor that misses one command (menu open, waking, changing resolution) keeps hardware brightness instead of dropping to software dimming, and leftover dimming never sticks
 
 ---
@@ -52,7 +54,7 @@ FreeDisplay is the sibling of [FreeAudio](https://github.com/hakanotal/FreeAudio
 |----------------------|:-----------:|-------|
 | DDC Brightness | ✅ | Hardware control via IOKit I2C (Intel) / IOAVService (Apple Silicon), each monitor matched to its own DDC channel; Apple displays use their own backlight; software dimming when DDC isn't available |
 | Software Brightness (Gamma) | ✅ | Per-display gamma table control with smooth transitions |
-| Keyboard Brightness Keys for External Displays | ✅ | Intercepts brightness keys when cursor is on external display, shows native macOS OSD |
+| Keyboard Brightness Keys for External Displays | ✅ | Brightness keys adjust the display under the pointer, or always the external displays (or all displays), with the native macOS OSD |
 | Auto Brightness Sync | ✅ | Syncs external display brightness with built-in display changes |
 | HiDPI Modes | ✅ | Adds HiDPI (Retina) modes to external monitors via display override files |
 | Display Arrangement | ✅ | Drag to arrange with edge snapping, set the main display, optional "external above built-in" |
@@ -83,13 +85,19 @@ FreeDisplay is the sibling of [FreeAudio](https://github.com/hakanotal/FreeAudio
    xattr -dr com.apple.quarantine /Applications/FreeDisplay.app
    ```
 
+### Updating
+
+From v2.4 on, the menu shows **New version available → Update** when a release is out (FreeDisplay checks at launch and every few hours; turn it off in Settings). It downloads the new version, checks its checksum and that it is signed with FreeDisplay's certificate, replaces the app and restarts it. There is no DMG to open and no Gatekeeper prompt, and macOS keeps the brightness-key permission. Updating from v2.3 or earlier is a manual install of the DMG, one last time.
+
 ### Option 2: Build from Source
 
 ```bash
 git clone https://github.com/hakanotal/FreeDisplay.git
 cd FreeDisplay
-./scripts/build-dmg.sh   # → build/FreeDisplay.app and build/FreeDisplay-<version>.dmg
+./scripts/build-dmg.sh   # → build/FreeDisplay.app, build/FreeDisplay-<version>.dmg and .zip
 ```
+
+Your own builds are signed ad hoc (they work the same, but macOS asks for the brightness-key permission again after each rebuild). Releases are signed with FreeDisplay's certificate: see [docs/SIGNING-AND-UPDATES.md](docs/SIGNING-AND-UPDATES.md).
 
 Xcode is optional: without it the script builds with the Command Line Tools (`xcode-select --install`). With Xcode you can also open `FreeDisplay.xcodeproj` (regenerate it with `xcodegen generate` after editing `project.yml`).
 
@@ -99,7 +107,7 @@ Xcode is optional: without it the script builds with the Command Line Tools (`xc
 
 | Permission | Why |
 |------------|-----|
-| **Accessibility** | Required for brightness key interception on external displays. Takes effect without a restart. Builds aren't notarized, so after an update macOS may need it again: turn FreeDisplay off and on in **System Settings → Privacy & Security → Accessibility** |
+| **Accessibility** | Required for the brightness keys: **System Settings → Privacy & Security → Accessibility** (called **Device Control and Data Access** on macOS 27). FreeDisplay asks for it with the system prompt; turn it on and the keys work without a restart. Coming from v2.3 or earlier, FreeDisplay clears its outdated permission entries and asks once more (or use Settings → Brightness keys → Open). From v2.4 on every release is signed with the same certificate, so the permission stays after updates |
 | **Administrator password** (once per monitor brand) | Turning HiDPI on or off writes override files under `/Library/Displays` |
 
 No internet connection required (except optional update checks via GitHub Releases API).

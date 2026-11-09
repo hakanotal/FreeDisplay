@@ -4,7 +4,8 @@
 #   ./scripts/build-app-clt.sh            # universal (arm64 + x86_64) release build
 #   ARCHS=arm64 ./scripts/build-app-clt.sh
 #
-# Output: build/FreeDisplay.app (ad-hoc signed)
+# Output: build/FreeDisplay.app, signed with FreeDisplay's certificate when this Mac has it
+# (scripts/signing.sh), ad hoc otherwise
 #
 # Notes:
 # - The CLT toolchain ships without the SwiftUIMacros plugin, so `@State` can't be expanded
@@ -96,10 +97,8 @@ PLIST
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-echo "==> Signing (ad-hoc)"
-xattr -cr "$APP"
-codesign --force --sign - --entitlements "$ROOT/FreeDisplay/FreeDisplay.entitlements" "$APP"
-codesign --verify --strict "$APP"
+source "$ROOT/scripts/signing.sh"
+fd_sign_app "$APP" "$ROOT/FreeDisplay/FreeDisplay.entitlements"
 
 echo "==> Built $APP"
 lipo -info "$APP/Contents/MacOS/FreeDisplay"

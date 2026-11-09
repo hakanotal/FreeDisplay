@@ -15,8 +15,19 @@ VERSION="${VERSION#v}"
 TAG="v${VERSION}"
 DMG="build/FreeDisplay-${VERSION}.dmg"
 
+# Installed copies only accept updates signed with FreeDisplay's certificate.
+source "$ROOT/scripts/signing.sh"
+fd_has_signing_identity || { echo "ERROR: no \"$FD_SIGN_IDENTITY\" on this Mac. Run scripts/setup-signing.sh (--import the backup)."; exit 1; }
+
 echo "=== Building release ${TAG} ==="
 ./scripts/build-dmg.sh
+
+# Check the app in the zip, the way the in-app updater sees it.
+ZIP="build/FreeDisplay-${VERSION}.zip"
+UNPACKED="$(mktemp -d)"
+ditto -x -k "$ZIP" "$UNPACKED"
+fd_require_release_signature "$UNPACKED/FreeDisplay.app" || { rm -rf "$UNPACKED"; exit 1; }
+rm -rf "$UNPACKED"
 
 # Release notes: the "## v<version>" section of CHANGELOG.md (up to the next "## " heading)
 NOTES="$(mktemp)"
@@ -36,7 +47,7 @@ echo "=== Creating GitHub Release ${TAG} ==="
 gh release create "$TAG" \
   --title "FreeDisplay ${TAG}" \
   "${NOTES_ARGS[@]}" \
-  "$DMG" "$DMG.sha256"
+  "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256"
 
 rm -f "$NOTES"
 echo "=== Release ${TAG} published ==="

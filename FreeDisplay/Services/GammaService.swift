@@ -250,7 +250,7 @@ final class GammaService: @unchecked Sendable {
     /// profile's own curve back. A process that never wrote a transfer function (e.g. a
     /// duplicate launch that quits right away) touches nothing.
     func restoreSystemCurves() {
-        for displayID in Array(pendingSaves.keys) { flushSave(for: displayID) }
+        flushPendingSaves()
         for displayID in modifiedDisplays {
             writeProfileCurve(for: displayID)
         }
@@ -258,6 +258,11 @@ final class GammaService: @unchecked Sendable {
     }
 
     // MARK: - Persistence
+
+    /// Saves debounced adjustments now (at quit, and before an update restarts the app).
+    func flushPendingSaves() {
+        for displayID in Array(pendingSaves.keys) { flushSave(for: displayID) }
+    }
 
     private func stateKey(for displayID: CGDirectDisplayID) -> String {
         let uuid = DisplayManagerAccessor.shared.displays.first { $0.displayID == displayID }?.displayUUID

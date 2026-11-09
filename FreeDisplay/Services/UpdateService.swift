@@ -293,35 +293,27 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// The app must be validly signed and satisfy the running copy's designated requirement,
-    /// which names FreeDisplay's certificate: only updates signed with it are installed. A
-    /// development build signed ad hoc has no certificate to pin; then a valid signature and
-    /// the bundle checks above have to do.
+    /// Updates must be signed with FreeDisplay's release certificate (scripts/setup-signing.sh,
+    /// SHA-1 below). The requirement is compiled in rather than taken from the running copy, so a
+    /// development build signed ad hoc also installs only official releases. A new certificate
+    /// means changing this hash, and copies with the old hash can't update themselves to it.
+    private nonisolated static let releaseRequirement =
+        #"identifier "com.freedisplay.app" and certificate leaf = H"5463ad3e8b588b2339296e5f4c5ba929aadb02dc""#
+
+    /// The app must be validly signed and satisfy `releaseRequirement`.
     private nonisolated static func verifySignature(of app: URL) throws {
+        var requirement: SecRequirement?
         var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else {
+        guard SecRequirementCreateWithString(releaseRequirement as CFString, [], &requirement) == errSecSuccess,
+              let requirement,
+              SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else {
             throw UpdateError.signature
         }
         let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures)
                                | UInt32(kSecCSStrictValidate) | UInt32(kSecCSCheckNestedCode))
-        guard SecStaticCodeCheckValidity(code, flags, runningAppRequirement()) == errSecSuccess else {
+        guard SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
             throw UpdateError.signature
         }
-    }
-
-    /// The running app's designated requirement when it is signed with a certificate.
-    private nonisolated static func runningAppRequirement() -> SecRequirement? {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess,
-              let code else { return nil }
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)),
-                                            &info) == errSecSuccess,
-              let certificates = (info as? [String: Any])?[kSecCodeInfoCertificates as String] as? [Any],
-              !certificates.isEmpty else { return nil }
-        var requirement: SecRequirement?
-        guard SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess else { return nil }
-        return requirement
     }
 
     /// Swaps the app bundle for the staged one (same volume: an atomic rename). The running

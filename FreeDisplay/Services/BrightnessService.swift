@@ -2,6 +2,7 @@ import Foundation
 import IOKit
 import IOKit.graphics
 import CoreGraphics
+import os
 
 // MARK: - BrightnessAnimator
 
@@ -104,6 +105,8 @@ final class BrightnessService: @unchecked Sendable {
     private init() {}
 
     private static let brightnessVCP = DDCService.brightnessVCP
+    /// Control changes and DDC failures: `log show --predicate 'subsystem == "com.freedisplay.app"'`.
+    private nonisolated static let log = Logger(subsystem: "com.freedisplay.app", category: "brightness")
     /// Software dimming never goes below 5 % so the screen can't go black.
     private static let minimumSoftwareFactor = 0.05
 
@@ -373,6 +376,7 @@ final class BrightnessService: @unchecked Sendable {
             // Only the newest request decides, and only at its final value (an animation's
             // earlier steps are followed by its last one).
             guard isFinal, requestIDs[displayID] == request else { return }
+            Self.log.error("DDC write failed on display \(displayID) (retry: \(isRetry), DDC known working: \(self.ddcWorks[displayID] == true))")
             // DDC has worked on this monitor: one failed write is usually a busy monitor (its
             // menu open, switching inputs, re-syncing after a mode change). Send the value once
             // more before falling back to software dimming, which would stack on top of
@@ -460,6 +464,7 @@ final class BrightnessService: @unchecked Sendable {
         }
         if let control, display.brightnessControl != control {
             display.brightnessControl = control
+            Self.log.notice("Display \(displayID) brightness control: \(String(describing: control), privacy: .public)")
         }
     }
 

@@ -54,7 +54,7 @@ FreeDisplay is the sibling of [FreeAudio](https://github.com/hakanotal/FreeAudio
 |----------------------|:-----------:|-------|
 | DDC Brightness | ✅ | Hardware control via IOKit I2C (Intel) / IOAVService (Apple Silicon), each monitor matched to its own DDC channel; Apple displays use their own backlight; software dimming when DDC isn't available |
 | Software Brightness (Gamma) | ✅ | Per-display gamma table control with smooth transitions |
-| Keyboard Brightness Keys for External Displays | ✅ | Brightness keys adjust the display under the pointer, or always the external displays (or all displays), with the native macOS OSD |
+| Keyboard Brightness Keys for External Displays | ✅ | Brightness keys adjust the display under the pointer, or always the external displays (or all displays), with the native macOS OSD. Works with keyboards that send brightness as media keys (Apple keyboards); keyboards that send ordinary key codes (many third-party ones) keep adjusting the default display |
 | Auto Brightness Sync | ✅ | Syncs external display brightness with built-in display changes |
 | HiDPI Modes | ✅ | Adds HiDPI (Retina) modes to external monitors via display override files |
 | Display Arrangement | ✅ | Drag to arrange with edge snapping, set the main display, optional "external above built-in" |

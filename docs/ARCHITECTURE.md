@@ -40,7 +40,7 @@ Builds are signed by `scripts/signing.sh`: with the self-signed "FreeDisplay Cod
 | `PresetService` | Saves/applies display presets (`~/Library/Application Support/FreeDisplay/presets.json`): per external display its resolution, HiDPI flag, refresh rate (closest available rate on apply; older presets: highest) and brightness, plus the arrangement |
 | `SettingsService` | UserDefaults persistence and one-time migration of old keys; also hosts `AppLanguage`, `LanguageStore` and `L(_:_:)` |
 | `LaunchService` | Launch at login via a per-user launchd agent in `~/Library/LaunchAgents`. Turning it on takes effect at next login; a manually opened copy hands over to the agent at launch |
-| `UpdateService` | Checks GitHub Releases at launch, on panel open and every 6 h. "Update": downloads the release zip (cache-free session), checks its `.sha256`, unpacks it with `ditto`, checks bundle ID, version and that it satisfies the running app's designated requirement (pins the signing certificate), swaps the bundle (`replaceItemAt`), and opens the new copy through LaunchServices with `--after-update`; that copy replaces this one. Logs to `com.freedisplay.app` / `update` |
+| `UpdateService` | Checks GitHub Releases at launch, on panel open and every 6 h. "Update": downloads the release zip (cache-free session), checks its `.sha256`, unpacks it with `ditto`, checks bundle ID, version and that it satisfies `releaseRequirement` (compiled in: FreeDisplay's certificate), swaps the bundle (`replaceItemAt`), and opens the new copy through LaunchServices with `--after-update`; that copy replaces this one. Logs to `com.freedisplay.app` / `update` |
 | `CGHelpers` | `runWithTimeout` — runs blocking WindowServer calls off the main thread with a timeout; `framebufferPort` — `CGDisplayIOServicePort` resolved at runtime (Intel) |
 
 ## Key flows
@@ -68,7 +68,7 @@ Arrange:   ArrangementView drag → ArrangementLayout.snap (flush, no overlap, c
            → ArrangementService.apply(frames, mainID) — one transaction, main at (0,0)
 
 Update:    UpdateBanner "Update" → UpdateService.installUpdate → zip + .sha256 → ditto -x → verify (bundle,
-           version, designated requirement = FreeDisplay's certificate) → replaceItemAt → open new copy
+           version, compiled-in requirement = FreeDisplay's certificate) → replaceItemAt → open new copy
            (--after-update) → it terminates this one (no curve restore: isRelaunching) → starts services;
            the launch agent runs it from the next login
 

@@ -89,6 +89,8 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 - An app may not read a mounted disk image (a removable volume, TCC-protected): `contentsOfDirectory` fails with EPERM. Ship updates as a `ditto -c -k --keepParent` zip and unpack with `ditto -x -k`.
 - Files the app downloads itself (URLSession) aren't quarantined: no Gatekeeper prompt for the updated app. Use an ephemeral, cache-free session: a revalidated cached request can come back as 304.
 - launchd's first start of a newly written executable is refused (AMFI "Launch Constraint Violation", ASP "Security policy would not allow process"); syspolicyd evaluates it right after and the KeepAlive retry 10 s later works. LaunchServices launches (`NSWorkspace.openApplication`) pass on the first try: relaunch updates through LaunchServices, not `launchctl kickstart`.
+- Brightness keys arrive in two forms: NX_SYSDEFINED media keys (keycode 2/3; Apple keyboards) or ordinary key events with virtual key codes 144/145 (many third-party keyboards). FreeDisplay deliberately handles only media keys: the other form would mean tapping every key press.
+- Pin updates to a requirement compiled into the app, not the running copy's designated requirement: an ad-hoc running copy has no certificate to pin and would accept any validly signed update.
 - Children of a launchd agent die with it: a helper process can't relaunch the app after it quits. Let the new copy replace the old one instead (AppDelegate's hand-over).
 
 ## Build

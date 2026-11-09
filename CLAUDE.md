@@ -46,7 +46,7 @@ There is no automated test suite. DDC, HiDPI and brightness changes must be chec
 - Long-lived C callbacks: `Unmanaged.passRetained(self)` + `release()` on unregister. Never `passUnretained`.
 - HiDPI uses plist overrides in `/Library/Displays/Contents/Resources/Overrides/` (admin via `NSAppleScript`). Never use `CGConfigureDisplayMirrorOfDisplay` for HiDPI. Never set `DisplayProductName`.
 - Private frameworks: `dlopen` + `dlsym`, never `@_silgen_name`.
-- Releases must be signed with the "FreeDisplay Code Signing" certificate: installed copies only accept updates that satisfy their designated requirement. Never commit the certificate or its backup.
+- Releases must be signed with the "FreeDisplay Code Signing" certificate: installed copies only accept updates matching `UpdateService.releaseRequirement` (the certificate's SHA-1; a new certificate needs a new hash, and older copies can't update to it). Never commit the certificate or its backup.
 - `CGVirtualDisplay`: non-zero `vendorID`, create on the main thread. Bridging-header names follow Chromium's `virtual_display_mac_util.mm`.
 - Match IOKit services to displays only through DDCService's scored matcher (framebuffer `ProductAttributes` vs vendor/model/real serial + `NSScreen.localizedName`); never by vendor/model equality alone or by sorted index. Use `NSScreen.localizedName` for names. DDC may be unavailable, so the UI must degrade gracefully.
 - Per-ID in-memory state must be dropped in the service's `forgetDisplay(_:)` (display IDs get reused by other monitors).

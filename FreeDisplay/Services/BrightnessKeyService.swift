@@ -119,6 +119,9 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
+            // Media keys only. Keyboards that send brightness as ordinary key presses (codes
+            // 144/145, many third-party ones) are deliberately left to macOS: handling them would
+            // mean seeing every key press.
             eventsOfInterest: CGEventMask(1 << Self.systemDefinedEventType),
             callback: brightnessKeyEventCallback,
             userInfo: retained.toOpaque()
@@ -354,10 +357,14 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
     private func adjustBrightness(of displayIDs: [CGDirectDisplayID], up: Bool, hudDisplay: CGDirectDisplayID?) {
         let displays = DisplayManagerAccessor.shared.displays
         for displayID in displayIDs {
-            guard let display = displays.first(where: { $0.displayID == displayID }) else { continue }
+            guard let display = displays.first(where: { $0.displayID == displayID }) else {
+                Self.log.error("Brightness key for unknown display \(displayID)")
+                continue
+            }
             // Step from where an animation is heading, so fast presses and key repeat add up.
             let base = BrightnessService.shared.targetBrightness(for: display)
             let newBrightness = max(0.0, min(100.0, base + (up ? Self.brightnessStep : -Self.brightnessStep)))
+            Self.log.info("Brightness key → display \(displayID) (\(String(describing: display.brightnessControl), privacy: .public)): \(Int(base)) → \(Int(newBrightness))")
             BrightnessService.shared.setBrightnessSmooth(newBrightness, for: display)
             if displayID == hudDisplay, let screen = NSScreen.screen(for: displayID) {
                 BrightnessHUDService.shared.show(brightness: newBrightness, on: screen)

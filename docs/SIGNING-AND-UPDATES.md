@@ -62,8 +62,8 @@ The build scripts source it:
 4. **Unpack.** It runs `ditto -x -k update.zip unpacked/`, through a `Process` with an async termination handler.
 5. **Verify.**
    - The `.app` in the folder must have the running app's bundle ID, and the version from the release tag.
-   - `SecStaticCodeCheckValidity` (strict, all architectures, nested code) must pass with the running app's own designated requirement, which names the certificate.
-   - A running copy that's ad-hoc signed (a developer's build) has no certificate to pin, so it only checks that the signature is valid.
+   - `SecStaticCodeCheckValidity` (strict, all architectures, nested code) must pass with a requirement compiled into the app, `UpdateService.releaseRequirement`: `identifier "com.freedisplay.app" and certificate leaf = H"<certificate SHA-1>"`.
+   - Compiled in, not taken from the running copy: a copy signed ad hoc (anyone's local build) would otherwise have no certificate to pin and accept any validly signed update. A new certificate means a new hash, and copies with the old hash can't update to it.
 6. **Swap.** `FileManager.replaceItemAt(appBundle, withItemAt: newApp, options: .usingNewMetadataOnly)` does it. The running process keeps its old files until it exits.
 7. **Relaunch.** `NSWorkspace.openApplication` opens the new copy with `createsNewApplicationInstance` and the argument `--after-update`.
    - The new copy terminates the old one, just like the existing launch-agent hand-over in `AppDelegate`.
@@ -105,7 +105,7 @@ These test builds came from scratch copies of the repo; nothing test-only is in 
 1. Copy `scripts/signing.sh` and `scripts/setup-signing.sh`. Change `FD_SIGN_IDENTITY` to "FreeAudio Code Signing", and change the keychain file, password item and backup names.
 2. Run `./scripts/setup-signing.sh` once and keep the backup and its password.
 3. In the build scripts, replace the `codesign --sign -` lines with `fd_sign_app`. Make the release build also produce `FreeAudio-x.y.zip` and its `.sha256` with `ditto -c -k --keepParent`. In `release.sh`, add the certificate check, the zip verification, and the zip upload.
-4. Copy `UpdateService`'s install part: the cache-free session, asset lookup, `canInstall`, `installUpdate`, `downloadAndVerify`, `verifySignature`, `runningAppRequirement`, `replace`, `relaunch`, `run`, `isRelaunching` and the 6-hour timer.
+4. Copy `UpdateService`'s install part: the cache-free session, asset lookup, `canInstall`, `installUpdate`, `downloadAndVerify`, `verifySignature`, `releaseRequirement` (with FreeAudio's bundle ID and certificate SHA-1, printed by setup-signing.sh), `replace`, `relaunch`, `run`, `isRelaunching` and the 6-hour timer.
 5. FreeAudio's media-key tap needs the same permission flow: on the first failed tap of each build, and from an **Open** button next to a hint, reset the app's own Accessibility, PostEvent and ListenEvent records and request Accessibility with the prompt option (see above). Without it, users upgrading from ad-hoc builds get a silent denial.
 6. In `AppDelegate`:
    - replace other instances when launched with `--after-update`;

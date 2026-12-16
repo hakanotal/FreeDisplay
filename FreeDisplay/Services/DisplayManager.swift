@@ -64,6 +64,20 @@ final class DisplayManager: ObservableObject {
         setupReconfigCallback()
     }
 
+    /// Stops tracking displays and releases the C callback context.
+    func stop() {
+        reconfigTask?.cancel()
+        autoArrangeTask?.cancel()
+        wakeTask?.cancel()
+        gammaTask?.cancel()
+        modeReloadTask?.cancel()
+        if let ctx = callbackContext {
+            callbackContext = nil
+            CGDisplayRemoveReconfigurationCallback(displayReconfigCallback, ctx)
+            Unmanaged<DisplayManager>.fromOpaque(ctx).release()
+        }
+    }
+
     // MARK: - Display list
 
     /// Frames of the displays that take part in the arrangement. Mirror targets share their
@@ -127,6 +141,9 @@ final class DisplayManager: ObservableObject {
         for display in added {
             prepareNewDisplay(display)
         }
+        if added.contains(where: { !$0.isBuiltin && !$0.isVirtual }) {
+            AutoBrightnessService.shared.noteDisplaysChanged()
+        }
     }
 
     /// Hands the current display set to services that need it outside the main actor.
@@ -136,7 +153,8 @@ final class DisplayManager: ObservableObject {
             DDCCandidate(displayID: $0.displayID, vendor: $0.vendorNumber, model: $0.modelNumber,
                          serial: $0.serialNumber, name: NSScreen.screen(for: $0.displayID)?.localizedName)
         })
-        BrightnessKeyService.shared.updateManagedDisplays(Set(externals.map(\.displayID)))
+        let hasBuiltin = displays.contains { $0.isBuiltin }
+        BrightnessKeyService.shared.updateManagedDisplays(Set(externals.map(\.displayID)), hasBuiltin: hasBuiltin)
         PresetService.shared.updateCurrentMatch()
     }
 
@@ -368,6 +386,8 @@ final class DisplayManager: ObservableObject {
                 Task { await BrightnessService.shared.refreshBrightness(for: display) }
             }
             GammaService.shared.invalidateCalibration()
+            // Event taps can come back from sleep enabled but inert: recreate if active.
+            BrightnessKeyService.shared.restartAfterWake()
             // Panels power up at different speeds (a lid opened at wake): keep reapplying
             // for a few seconds.
             self.scheduleGammaReapply(after: [0, 1.0, 3.0], reason: "wake")

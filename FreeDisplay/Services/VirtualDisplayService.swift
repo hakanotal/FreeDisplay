@@ -121,7 +121,12 @@ final class VirtualDisplayService: ObservableObject, @unchecked Sendable {
         settings.hiDPI = hiDPI
 
         var modes: [CGVirtualDisplayMode] = []
-        let refreshRates: [Double] = [75.0, 60.0, 50.0]
+        var refreshRates: [Double] = []
+        for rate in [config.refreshRate, 75.0, 60.0, 50.0] where rate > 0 {
+            if !refreshRates.contains(where: { abs($0 - rate) < 0.01 }) {
+                refreshRates.append(rate)
+            }
+        }
         for rate in refreshRates {
             modes.append(CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: rate))
         }
@@ -228,6 +233,7 @@ final class VirtualDisplayService: ObservableObject, @unchecked Sendable {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 for config in autoCreateConfigs {
+                    guard self.configs.contains(where: { $0.id == config.id }) else { continue }
                     _ = await create(config: config)
                 }
             }

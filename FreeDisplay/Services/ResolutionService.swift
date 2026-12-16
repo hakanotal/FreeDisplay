@@ -31,20 +31,34 @@ final class ResolutionService: @unchecked Sendable {
         modesBeforeSleep = snapshot
     }
 
-    /// Puts back any mode that changed while the displays slept. Only the pre-sleep state is
-    /// restored, so a mode the user picks later (here or in System Settings) is never undone.
+    /// Puts back any mode that changed while the displays slept. Runs sequentially so display
+    /// configuration transactions never collide on multi-monitor setups, skips mirror targets,
+    /// and uses the same CGS fallback as manual mode switches.
     func restoreModesAfterWake() {
         let snapshot = modesBeforeSleep
         modesBeforeSleep = [:]
-        for displayID in Self.onlineDisplayIDs() {
-            guard let saved = snapshot[DisplayInfo.uuidString(for: displayID)],
+        let pending: [(CGDirectDisplayID, DisplayMode)] = Self.onlineDisplayIDs().compactMap { displayID in
+            guard CGDisplayMirrorsDisplay(displayID) == kCGNullDirectDisplay,
+                  let saved = snapshot[DisplayInfo.uuidString(for: displayID)],
                   let current = DisplayMode.currentMode(for: displayID),
-                  !current.hasSameTiming(as: saved) else { continue }
+                  !current.hasSameTiming(as: saved) else { return nil }
+            return (displayID, saved)
+        }
+        guard !pending.isEmpty else { return }
 
-            // Enumerating every mode takes milliseconds: match off the main thread.
-            Task.detached(priority: .userInitiated) {
-                guard let cgMode = ResolutionService.mode(withTiming: saved, on: displayID) else { return }
-                let ok = await ResolutionService.applyModeSync(cgMode, on: displayID)
+        Task.detached(priority: .userInitiated) {
+            for (displayID, saved) in pending {
+                guard let cgMode = ResolutionService.mode(withTiming: saved, on: displayID) else { continue }
+                var ok = await ResolutionService.applyModeSync(cgMode, on: displayID)
+                if !ok {
+                    let target = DisplayMode(cgMode)
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if ResolutionService.isActive(target, on: displayID) {
+                        ok = true
+                    } else {
+                        ok = await ResolutionService.cgsFallback(target: target, on: displayID)
+                    }
+                }
                 #if DEBUG
                 print("[ResolutionService] wake restore \(saved.resolutionString)@\(saved.refreshRate) on displayID=\(displayID) success=\(ok)")
                 #endif

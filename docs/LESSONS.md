@@ -23,6 +23,7 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 
 - Built-in brightness on Apple Silicon: there are no `IODisplayConnect` services and `CoreDisplay_Display_GetUserBrightness` returns 1.0. Use `DisplayServicesGet/SetBrightness` (dlsym).
 - Validate DDC replies (opcode 0x02, result 0, VCP echo, checksum 0x50 ^ bytes 0…9). Unvalidated replies report bogus values.
+- DP→HDMI converters may not pass DDC/CI. Seen: the write fails (0xE0114102) while the read "succeeds" and returns EDID bytes. Only reply validation catches it.
 - One failed DDC transfer isn't proof DDC is unsupported (monitor waking up). Re-probe after wake, and drop leftover software dimming once DDC works.
 - IOFramebuffer I2C (`IOFBCopyI2CInterfaceForBus`) silently does nothing on Apple Silicon. Use IOAVService via `DCPAVServiceProxy`.
 - Apple Silicon has no `DisplayVendorID` anywhere in the IORegistry. A `DCPAVServiceProxy`'s parent is named `dispextN:dcpav-service-epic:…`; the display's identity is on the sibling `dispextN` → `IOMobileFramebufferShim` → `DisplayAttributes.ProductAttributes` (`LegacyManufacturerID`, `ProductID`, `SerialNumber`, `ProductName`). Never pair services with displays by sorted index when more than one of each is left: a Sidecar or virtual display with a lower ID got the monitor's service.
@@ -50,6 +51,7 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 - Keep service state on the main actor (`BrightnessService`, `GammaService`) and lock only what other threads really touch (`DDCService` caches, the event tap's display set).
 - CGDirectDisplayIDs get reused by other monitors. Compare identity on refresh (`DisplayInfo.isSameMonitor`) and drop per-ID memory (`forgetDisplay`), or one monitor's dimming and adjustments land on another and get saved under its UUID.
 - Mode IDs aren't stable on one display either: an adapter retraining the link or a reconnect renumbers them. Verify a mode change, resolve a saved mode and mark the active one by timing (`DisplayMode.hasSameTiming`), never by ID alone.
+- A USB-C adapter caps the modes macOS offers: one that also carries USB 3 runs DisplayPort on 2 lanes (HBR2: 8.64 Gbps), and many converters are HDMI 1.4 class (340 MHz). macOS drops every timing that doesn't fit, including the monitor's preferred one, then flags a lower timing (4K@30) as native and default and builds its scaled modes on it, all at 30 Hz. No app can add those rates back; `scripts/display-diagnostics.swift` shows the accepted timings and color depths.
 - Mode IDs are per display. Never look up one display's mode ID on another (the old mirror redirect applied random modes to the source).
 - Auto brightness must back off after a manual change (30 s cooldown).
 - Set `NSWindow.isReleasedWhenClosed = false` for windows you keep in a dictionary.
@@ -92,6 +94,8 @@ Hard-won constraints. Each one cost real debugging time; don't relearn them.
 - Brightness keys arrive in two forms: NX_SYSDEFINED media keys (keycode 2/3; Apple keyboards) or ordinary key events with virtual key codes 144/145 (many third-party keyboards). FreeDisplay deliberately handles only media keys: the other form would mean tapping every key press.
 - Pin updates to a requirement compiled into the app, not the running copy's designated requirement: an ad-hoc running copy has no certificate to pin and would accept any validly signed update.
 - Children of a launchd agent die with it: a helper process can't relaunch the app after it quits. Let the new copy replace the old one instead (AppDelegate's hand-over).
+- Use `SMAppService.mainApp` for Launch at Login, never a legacy `~/Library/LaunchAgents` plist with `KeepAlive`: rewriting/deleting the plist or replacing the app bundle desyncs macOS 27 BTM/LWCR (`BTMErrorDomain -95` / `Unable to get updated LWCR`), putting `launchd` into an infinite 10 s crash-restart loop.
+- `ColorSyncDeviceCopyDeviceInfo`'s `FactoryProfiles[mode]["DeviceProfileURL"]` holds a `CFURLRef` (`URL`), not only a `String`.
 
 ## Build
 

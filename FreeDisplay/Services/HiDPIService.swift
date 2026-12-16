@@ -20,6 +20,9 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
     /// its parent; this avoids reading the override file from disk each time. Dropped when
     /// FreeDisplay changes the file and when the mode list is refreshed.
     private var enabledCache: [String: Bool] = [:]
+    /// `requiresAdmin` per vendor ID so `HiDPIRowView.init` doesn't run an uncached filesystem
+    /// syscall on every parent render.
+    private var adminCache: [UInt32: Bool] = [:]
 
     private let overridesBase = URL(fileURLWithPath: "/Library/Displays/Contents/Resources/Overrides")
     /// Apple's overrides. A file in /Library replaces the one here for the same monitor, so a
@@ -88,6 +91,7 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
     func refreshModes(for display: DisplayInfo) {
         // The user may have changed overrides with another tool; read them again.
         enabledCache.removeAll()
+        adminCache.removeAll()
         refreshTask?.cancel()
         refreshTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -100,7 +104,10 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
     /// True until the one-time permission step has made this vendor's override folder
     /// writable by the current user (after that, enable/disable needs no password).
     func requiresAdmin(vendor: UInt32) -> Bool {
-        !FileManager.default.isWritableFile(atPath: overrideDir(vendor: vendor).path)
+        if let cached = adminCache[vendor] { return cached }
+        let needed = !FileManager.default.isWritableFile(atPath: overrideDir(vendor: vendor).path)
+        adminCache[vendor] = needed
+        return needed
     }
 
     // MARK: - Opt-out
@@ -165,9 +172,12 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
     /// current user. Later writes go straight to the folder without a prompt.
     /// Trade-off: other processes running as this user can also edit this vendor's overrides.
     private func ensureWritableOverrideDir(vendor: UInt32) -> String? {
+        adminCache.removeValue(forKey: vendor)
         guard requiresAdmin(vendor: vendor) else { return nil }
         let dirPath = overrideDir(vendor: vendor).path
-        return executePrivilegedCommand("mkdir -p '\(dirPath)' && chown -R \(getuid()) '\(dirPath)'")
+        let error = executePrivilegedCommand("mkdir -p '\(dirPath)' && chown -R \(getuid()) '\(dirPath)'")
+        adminCache.removeValue(forKey: vendor)
+        return error
     }
 
     /// Executes a shell command with administrator privileges via AppleScript (on the main
@@ -183,10 +193,10 @@ final class HiDPIService: ObservableObject, @unchecked Sendable {
         }
         appleScript.executeAndReturnError(&error)
         if let error = error {
-            let msg = error[NSAppleScript.errorMessage] as? String ?? L("Bilinmeyen hata", "Unknown error")
-            if msg.contains("canceled") || msg.contains("Cancel") {
+            if (error[NSAppleScript.errorNumber] as? Int) == -128 {
                 return L("Yetkilendirme kullanıcı tarafından iptal edildi", "Authorization was canceled by the user")
             }
+            let msg = error[NSAppleScript.errorMessage] as? String ?? L("Bilinmeyen hata", "Unknown error")
             return L("Yönetici yetkilendirmesi başarısız: \(msg)", "Administrator authorization failed: \(msg)")
         }
         return nil

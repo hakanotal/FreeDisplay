@@ -484,7 +484,7 @@ final class GammaService: @unchecked Sendable {
 
         func sample(_ input: Double, lo: Double, hi: Double, gam: Double, channel: Int) -> CGGammaValue {
             var value = max(0.0, min(1.0, lo + (hi - lo) * pow(input, gam)))
-            if quantize { value = floor(value * steps) / steps }
+            if quantize { value = (value * (steps - 1)).rounded() / (steps - 1) }
             if let calibration { value = calibration.value(channel: channel, at: value) }
             return CGGammaValue(value)
         }

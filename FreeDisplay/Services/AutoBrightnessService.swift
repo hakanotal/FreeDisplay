@@ -25,7 +25,10 @@ final class AutoBrightnessService: ObservableObject, @unchecked Sendable {
 
     /// Multiplier 0.5–1.5. Applied to builtin brightness when syncing to external displays.
     @Published var sensitivity: Double = 1.0 {
-        didSet { savePrefs() }
+        didSet {
+            lastAppliedBrightness = -1
+            savePrefs()
+        }
     }
 
     /// Last builtin brightness reading (0.0–1.0).
@@ -42,10 +45,16 @@ final class AutoBrightnessService: ObservableObject, @unchecked Sendable {
     private static let pollingInterval: TimeInterval = 2.0
     private static let unavailablePollingInterval: TimeInterval = 10.0
 
+    /// Called by DisplayManager when external displays are added so the next poll syncs them.
+    func noteDisplaysChanged() {
+        lastAppliedBrightness = -1
+    }
+
     // MARK: - Polling
 
     private func startPolling() {
         stopPolling()
+        lastAppliedBrightness = -1
         pollingTask = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 let brightness = BrightnessService.readBuiltinBrightness()

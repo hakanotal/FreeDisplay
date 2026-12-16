@@ -24,34 +24,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             $0.bundleIdentifier == Bundle.main.bundleIdentifier &&
             $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
         }
-        var replacedInstances: [NSRunningApplication] = []
-        if !otherInstances.isEmpty {
-            if LaunchService.isManagedLaunch || UpdateService.isRelaunchAfterUpdate {
-                // Started by the launchd agent (login / crash restart / hand-over), or the new
-                // version an update just installed: replace the running copy.
-                otherInstances.forEach { $0.terminate() }
-                replacedInstances = otherInstances
-            } else {
+        let replacesOthers = LaunchService.isManagedLaunch || UpdateService.isRelaunchAfterUpdate
+        if replacesOthers {
+            otherInstances.forEach { $0.terminate() }
+        }
+
+        Task { @MainActor in
+            // A quitting instance restores the transfer tables it wrote. Wait until it is gone
+            // before applying display state, or it would wipe ours. A manual launch also waits
+            // briefly in case an older copy is mid-quit.
+            await Self.waitForTermination(of: otherInstances, timeout: replacesOthers ? 5 : 2)
+            if !replacesOthers, otherInstances.contains(where: Self.isAlive) {
 #if DEBUG
                 print("[FreeDisplay] Another instance is already running, exiting.")
 #endif
                 NSApp.terminate(nil)
                 return
             }
-        }
-
-        Task { @MainActor in
-            // A quitting instance restores the transfer tables it wrote. Wait until it is gone
-            // before applying display state, or it would wipe ours.
-            await Self.waitForTermination(of: replacedInstances, timeout: 5)
-            // Migrate the old login item / hand a manual launch over to the launchd agent.
-            // After a hand-over the agent's instance replaces this one within moments; starting
-            // services meanwhile would only flash brightness and night mode. Start anyway if
-            // it never arrives.
-            // A copy started by the updater keeps running; the agent starts it at next login.
-            if !UpdateService.isRelaunchAfterUpdate, LaunchService.shared.prepareAtLaunch() {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
+            LaunchService.shared.prepareAtLaunch()
             self.startServices()
         }
     }
@@ -60,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard servicesStarted else { return }
         workspaceObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         notificationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        displayManager.stop()
         BrightnessKeyService.shared.stop()
         BrightnessService.shared.flushPendingWrites()
         // Give every display FreeDisplay changed its profile's own transfer function back,
@@ -136,8 +127,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func waitForTermination(of apps: [NSRunningApplication], timeout: TimeInterval) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while apps.contains(where: { !$0.isTerminated }), Date() < deadline {
+        while apps.contains(where: isAlive), Date() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+    }
+
+    /// Asks the kernel instead of `NSRunningApplication.isTerminated`, which can lag seconds
+    /// behind process exit. Guards against invalid PIDs (-1 would signal all user processes).
+    private static func isAlive(_ app: NSRunningApplication) -> Bool {
+        let pid = app.processIdentifier
+        guard pid > 0 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
     }
 }

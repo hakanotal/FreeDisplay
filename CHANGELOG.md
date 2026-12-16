@@ -4,6 +4,16 @@ All notable changes to FreeDisplay are documented here.
 
 ---
 
+## Unreleased
+
+- **Display modes show their refresh rate before you pick them**: every resolution shows its best rate, not only the current one. Behind a USB-C adapter with limited bandwidth, macOS can offer the largest sizes at 30 Hz only, and now you can see that. The resolution in use stays visible in the short list even when it isn't among the four largest (and "Show all" no longer appears when all groups are already shown)
+- **Native Login Item (`SMAppService.mainApp`)**: migrated Launch at Login away from the legacy `~/Library/LaunchAgents` plist, fixing macOS 27 Background Task Management / LWCR 10-second restart loops, removing the 5-second manual launch delay, and migrating/cleaning up existing legacy agent plists automatically
+- **Portrait monitors & display controls**: portrait/vertical resolutions (e.g. 1080×1920) are no longer filtered out of the mode list; factory color profiles now highlight correctly in Color Profile selection; wake mode restoration runs sequentially and skips mirror targets; `Arrange Displays` visibility and `Set as Main Display` now match mirror/virtual display rules
+- **Brightness, DDC & permissions hardening**: fixed software-mode DDC re-probe mismatch during smooth animations, transient `ddcMax = 100` poisoning, and display-ID reuse races across async reads; brightness keys now pass through `Option`/`Command`/`Control` shortcuts, avoid double-stepping on Apple externals in clamshell mode, recreate the tap after wake, and no longer wipe valid Accessibility grants on version bumps
+- **Other fixes**: Auto Brightness now immediately responds to sensitivity changes, toggles, and newly connected displays; Preset "Current" match ignores built-in scaling and handles mirrored saved main displays; Virtual Displays respect configured refresh rates; HiDPI cancel detection works on non-English macOS; Gamma quantization produces exact levels and Pause disables when neutral; Update relaunch has a 15 s watchdog and tracks moved app bundles; removed duplicate empty `Resources/Assets.xcassets`
+
+---
+
 ## v2.4 (2026-11-08)
 
 One-click updates, a choice of which displays the brightness keys control, monitors behind USB-C adapters and HDMI, steadier DDC brightness, presets that keep their refresh rate.

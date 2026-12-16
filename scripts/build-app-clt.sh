@@ -34,8 +34,13 @@ mkdir -p "$WORK/src" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "==> Preparing sources"
 cp -R "$ROOT/FreeDisplay" "$WORK/src/"
-find "$WORK/src/FreeDisplay" -name "*.swift" -exec sed -i '' 's/@State /@_CLTState /g' {} +
+find "$WORK/src/FreeDisplay" -name "*.swift" -exec sed -i '' -E 's/^([[:space:]]*)@State /\1@_CLTState /g' {} +
 printf 'import SwiftUI\ntypealias _CLTState = SwiftUI.State\n' > "$WORK/src/FreeDisplay/_CLTStateShim.swift"
+
+SWIFT_FILES=()
+while IFS= read -r -d '' f; do
+  SWIFT_FILES+=("$f")
+done < <(cd "$WORK/src" && find FreeDisplay -name "*.swift" -print0 | sort -z)
 
 SLICES=()
 for ARCH in $ARCHS; do
@@ -46,7 +51,7 @@ for ARCH in $ARCHS; do
     -module-name FreeDisplay \
     -module-cache-path "$WORK/module-cache" \
     -import-objc-header FreeDisplay/FreeDisplay-Bridging-Header.h \
-    $(find FreeDisplay -name "*.swift") \
+    "${SWIFT_FILES[@]}" \
     -o "$WORK/FreeDisplay-$ARCH")
   SLICES+=("$WORK/FreeDisplay-$ARCH")
 done

@@ -126,8 +126,9 @@ struct MenuBarView: View {
 
                 PresetListView()
 
-                // Display arrangement section
-                if visibleDisplays.count > 1 {
+                // Display arrangement section (matches ArrangementView: includes virtual displays,
+                // excludes mirror targets which share their source's frame)
+                if displayManager.displays.filter({ !$0.isMirrorTarget }).count > 1 {
                     Divider()
                         .opacity(0.3)
                         .padding(.vertical, 2)

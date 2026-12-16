@@ -66,7 +66,7 @@ final class PresetService: ObservableObject, @unchecked Sendable {
         }
 
         var positions: [CGDirectDisplayID: CGPoint] = [:]
-        for (entry, display) in matched {
+        for (entry, display) in matched where !display.isMirrorTarget {
             if let x = entry.arrangementX, let y = entry.arrangementY {
                 positions[display.displayID] = CGPoint(x: x, y: y)
             }
@@ -120,8 +120,10 @@ final class PresetService: ObservableObject, @unchecked Sendable {
                                                size: bounds.size)
         }
         // The display at (0, 0) was the main display when the preset was saved.
-        let savedMain = positions.first(where: { $0.value == .zero })?.key
-        guard let mainID = savedMain ?? displays.first(where: { $0.isMain })?.displayID else { return }
+        let savedMain = positions.first(where: { $0.value == .zero && frames[$0.key] != nil })?.key
+        let fallbackMain = displays.first(where: { $0.isMain && frames[$0.displayID] != nil })?.displayID
+            ?? frames.keys.first
+        guard let mainID = savedMain ?? fallbackMain else { return }
         let ok = await ArrangementService.shared.apply(frames: frames, mainID: mainID)
 #if DEBUG
         if !ok { print("[PresetService] Applying arrangement failed") }
@@ -174,7 +176,11 @@ final class PresetService: ObservableObject, @unchecked Sendable {
         )
         let match = presets.first { preset in
             !preset.displays.isEmpty && preset.displays.allSatisfy { entry in
-                guard let mode = displaysByUUID[entry.displayUUID]?.currentDisplayMode,
+                guard let display = displaysByUUID[entry.displayUUID] else { return false }
+                // Presets never change the built-in display's resolution, so its scaling doesn't
+                // invalidate the "Current" match (presence is still required).
+                if display.isBuiltin { return true }
+                guard let mode = display.currentDisplayMode,
                       mode.width == entry.width, mode.height == entry.height, mode.isHiDPI == entry.isHiDPI
                 else { return false }
                 return entry.refreshRate.map { abs(mode.refreshRate - $0) < 0.01 } ?? true

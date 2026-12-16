@@ -46,21 +46,25 @@ final class ColorProfileService: @unchecked Sendable {
         }.value
     }
 
-    /// Modification dates of the profile folders and their subfolders (adding or removing a
+    /// Modification dates of the profile folders and all nested subfolders (adding or removing a
     /// profile changes its folder's date).
     private static func folderSignature() -> [String: Date] {
         let fm = FileManager.default
         var signature: [String: Date] = [:]
         for dir in searchDirectories {
-            var folders = [dir]
-            if let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey],
-                                                          options: [.skipsHiddenFiles]) {
-                folders += children.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            if let date = try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                signature[dir.path] = date
             }
-            for folder in folders {
-                if let date = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
-                    signature[folder.path] = date
-                }
+            guard let enumerator = fm.enumerator(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            while let url = enumerator.nextObject() as? URL {
+                guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey]),
+                      values.isDirectory == true,
+                      let date = values.contentModificationDate else { continue }
+                signature[url.path] = date
             }
         }
         return signature
@@ -176,11 +180,16 @@ final class ColorProfileService: @unchecked Sendable {
             return url as URL
         }
 
-        // Fall back to FactoryProfiles: the mode entry is a dict with a DeviceProfileURL string.
+        // Fall back to FactoryProfiles: the mode entry is a dict whose DeviceProfileURL holds a
+        // CFURLRef (NSURL), or occasionally a String.
         if let modeName = activeModeName,
-           let modeDict = factoryProfiles?[modeName] as? NSDictionary,
-           let urlString = modeDict["DeviceProfileURL"] as? String {
-            return URL(string: urlString)
+           let modeDict = factoryProfiles?[modeName] as? NSDictionary {
+            if let url = modeDict["DeviceProfileURL"] as? URL {
+                return url
+            }
+            if let urlString = modeDict["DeviceProfileURL"] as? String {
+                return URL(string: urlString)
+            }
         }
 
         return nil

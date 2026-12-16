@@ -27,9 +27,10 @@ struct DisplayModeListView: View {
     }
 
     /// Group modes by (resolution + HiDPI), sorted by resolution descending.
+    /// Uses orientation-independent bounds so portrait monitors (e.g. 1080×1920) aren't filtered out.
     private static func groups(from modes: [DisplayMode], currentID: Int32?) -> [ResolutionGroup] {
         let base = modes.filter {
-            $0.width >= 1280 && $0.height >= 720
+            (max($0.width, $0.height) >= 1280 && min($0.width, $0.height) >= 720) || $0.id == currentID
         }
 
         // Group by resolution + HiDPI
@@ -72,9 +73,17 @@ struct DisplayModeListView: View {
         return kept
     }
 
-    /// Compact: show top 4 groups
+    /// Compact: the 4 largest groups, plus the active one when it isn't among them. Behind a
+    /// USB-C adapter the largest groups can all be 30 Hz scaled modes, which would push the
+    /// mode in use out of view.
     private var visibleGroups: [ResolutionGroup] {
-        showAllModes ? resolutionGroups : Array(resolutionGroups.prefix(4))
+        guard !showAllModes else { return resolutionGroups }
+        var visible = Array(resolutionGroups.prefix(4))
+        if let active = resolutionGroups.first(where: { $0.activeMode(currentMode) != nil }),
+           !visible.contains(where: { $0.id == active.id }) {
+            visible.append(active)
+        }
+        return visible
     }
 
     var body: some View {
@@ -128,7 +137,7 @@ struct DisplayModeListView: View {
                 }
 
                 // Toggle button
-                if resolutionGroups.count > 4 || showAllModes {
+                if visibleGroups.count < resolutionGroups.count || showAllModes {
                     let total = resolutionGroups.count
                     Button(action: { showAllModes.toggle() }) {
                         HStack(spacing: 4) {
@@ -240,6 +249,13 @@ private struct ResolutionGroup: Identifiable {
     var resolutionString: String { "\(width)×\(height)" }
     var hasMultipleRates: Bool { modes.count > 1 }
     var bestMode: DisplayMode { modes[0] }
+
+    /// The active mode within this group: matched by ID, else by timing (a renumbered list
+    /// can give the active mode a new ID before this list is reloaded).
+    func activeMode(_ current: DisplayMode?) -> DisplayMode? {
+        guard let current else { return nil }
+        return modes.first { $0.id == current.id } ?? modes.first { $0.hasSameTiming(as: current) }
+    }
 }
 
 // MARK: - ResolutionRow
@@ -267,12 +283,8 @@ private struct ResolutionRow: View {
         group.modes.contains { $0.id == flashModeID }
     }
 
-    /// The active mode within this group: matched by ID, else by timing (a renumbered list
-    /// can give the active mode a new ID before this list is reloaded).
     private var activeMode: DisplayMode? {
-        guard let currentMode else { return nil }
-        return group.modes.first { $0.id == currentMode.id }
-            ?? group.modes.first { $0.hasSameTiming(as: currentMode) }
+        group.activeMode(currentMode)
     }
 
     var body: some View {
@@ -294,11 +306,17 @@ private struct ResolutionRow: View {
                     TagBadge(text: "HiDPI", color: .blue)
                 }
 
-                // Show current refresh rate
+                // The active rate, else the best one this size offers. Behind a USB-C adapter
+                // the largest sizes can be 30 Hz only; show that before it is picked.
                 if let active = activeMode {
                     Text(active.refreshRateString)
                         .font(.caption2)
                         .foregroundColor(.secondary)
+                        .monospacedDigit()
+                } else if group.bestMode.refreshRate > 0 {
+                    Text(group.bestMode.refreshRateString)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                         .monospacedDigit()
                 }
 

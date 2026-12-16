@@ -92,6 +92,7 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
 
     private nonisolated let tapLock = NSLock()
     private nonisolated(unsafe) var managedDisplayIDs: Set<CGDirectDisplayID> = []
+    private nonisolated(unsafe) var hasBuiltinDisplay: Bool = true
     private nonisolated(unsafe) var tapTarget: BrightnessKeyTarget = BrightnessKeyService.savedTarget()
     private nonisolated(unsafe) var tapPort: CFMachPort?
     private nonisolated(unsafe) var tapRunLoop: CFRunLoop?
@@ -99,8 +100,6 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
     // MARK: - Main-actor state
 
     private var tapThread: Thread?
-    /// Retained reference passed into the C callback. Released in stop().
-    private var selfRetained: Unmanaged<BrightnessKeyService>?
     private var accessibilityObserver: NSObjectProtocol?
     private var retryTimer: Timer?
 
@@ -135,17 +134,31 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
             return
         }
 
-        selfRetained = retained
         stopWaitingForAccessibility()
         tapLock.withLock { tapPort = tap }
 
-        let box = TapThreadContext(tap: tap, source: source)
+        // The tap thread owns `retained` and releases it only after `CFRunLoopRun()` returns
+        // and the mach port is invalidated, preventing any use-after-free in the C callback.
+        let box = TapThreadContext(tap: tap, source: source, retained: retained)
         let thread = Thread { [weak self] in
-            guard let runLoop = CFRunLoopGetCurrent() else { return }
-            self?.tapLock.withLock { self?.tapRunLoop = runLoop }
+            defer {
+                CFMachPortInvalidate(box.tap)
+                box.retained.release()
+            }
+            guard let self, let runLoop = CFRunLoopGetCurrent() else { return }
+            let shouldRun = self.tapLock.withLock { () -> Bool in
+                guard self.tapPort === box.tap else { return false }
+                self.tapRunLoop = runLoop
+                return true
+            }
+            guard shouldRun else { return }
             CFRunLoopAddSource(runLoop, box.source, .commonModes)
             CGEvent.tapEnable(tap: box.tap, enable: true)
             CFRunLoopRun()  // until stop() stops this run loop
+            CFRunLoopRemoveSource(runLoop, box.source, .commonModes)
+            self.tapLock.withLock {
+                if self.tapRunLoop === runLoop { self.tapRunLoop = nil }
+            }
         }
         thread.name = "com.freedisplay.brightness-keys"
         thread.qualityOfService = .userInteractive
@@ -158,7 +171,7 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
 #endif
     }
 
-    /// Removes the event tap and releases the retained self reference.
+    /// Removes the event tap; the tap thread releases its retained reference once it exits.
     func stop() {
         stopWaitingForAccessibility()
         let (tap, runLoop) = tapLock.withLock { () -> (CFMachPort?, CFRunLoop?) in
@@ -172,13 +185,21 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
         if let runLoop { CFRunLoopStop(runLoop) }
         tapThread = nil
         isTapActive = false
-        selfRetained?.release()
-        selfRetained = nil
+    }
+
+    /// Recreates the event tap after system wake (event taps can return from sleep inert).
+    func restartAfterWake() {
+        guard tapThread != nil else { return }
+        stop()
+        start()
     }
 
     /// The external displays whose brightness keys FreeDisplay handles. Set by DisplayManager.
-    func updateManagedDisplays(_ displayIDs: Set<CGDirectDisplayID>) {
-        tapLock.withLock { managedDisplayIDs = displayIDs }
+    func updateManagedDisplays(_ displayIDs: Set<CGDirectDisplayID>, hasBuiltin: Bool = true) {
+        tapLock.withLock {
+            managedDisplayIDs = displayIDs
+            hasBuiltinDisplay = hasBuiltin
+        }
     }
 
     // MARK: - Accessibility
@@ -202,46 +223,65 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
     /// can't start, FreeDisplay's own PostEvent and ListenEvent records are cleared first, and
     /// macOS asks again.
     func openPermissionSettings() {
-        start()
+        start(promptIfNeeded: false)
         guard tapThread == nil else { return }
-        requestPermissions()
+        requestPermissions(resetStaleRecords: AXIsProcessTrusted())
         if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
-        start()
     }
 
     private static let permissionRequestBuildKey = "fd.brightnessKeys.permissionRequestBuild"
     private nonisolated static let log = Logger(subsystem: "com.freedisplay.app", category: "keys")
 
+    /// Internal start helper so `openPermissionSettings` can probe without double-prompting.
+    private func start(promptIfNeeded: Bool) {
+        if promptIfNeeded {
+            start()
+        } else {
+            guard tapThread == nil else { return }
+            let savedBuild = UserDefaults.standard.string(forKey: Self.permissionRequestBuildKey)
+            let currentBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+            UserDefaults.standard.set(currentBuild, forKey: Self.permissionRequestBuildKey)
+            start()
+            if let savedBuild {
+                UserDefaults.standard.set(savedBuild, forKey: Self.permissionRequestBuildKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.permissionRequestBuildKey)
+            }
+        }
+    }
+
     /// The first time a build can't start the tap, ask right away instead of waiting for the
-    /// Settings button: without its own request macOS only denies the tap silently (an
-    /// undecided or outdated record never shows a prompt by itself). Once per build, so a user
-    /// who declined isn't asked at every launch.
+    /// Settings button. Only resets stale TCC records when `AXIsProcessTrusted()` is already true
+    /// yet `CGEvent.tapCreate` still failed (outdated code requirement from an ad-hoc build), so a
+    /// transient failure at login never wipes a valid certificate-pinned Accessibility grant.
     private func requestPermissionsOncePerVersion() {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         guard UserDefaults.standard.string(forKey: Self.permissionRequestBuildKey) != build else { return }
         UserDefaults.standard.set(build, forKey: Self.permissionRequestBuildKey)
-        requestPermissions()
+        requestPermissions(resetStaleRecords: AXIsProcessTrusted())
     }
 
-    /// Clears FreeDisplay's own permission records and asks again. The active event tap rests on
-    /// the Accessibility grant (Device Control and Data Access on macOS 27); macOS derives the
-    /// PostEvent and ListenEvent checks from it ("service policy") and won't prompt for those
-    /// directly. Records an earlier build with another signature left behind (every ad-hoc
-    /// build, i.e. all versions before 2.4) keep failing even after the user flips the switch,
-    /// so they are removed, and the Accessibility request shows the system prompt with its
-    /// "Open System Settings" button and a fresh entry in the list.
-    private func requestPermissions() {
-        for service in ["Accessibility", "PostEvent", "ListenEvent"] {
-            Self.resetPermissionRecord(service)
+    private func requestPermissions(resetStaleRecords: Bool) {
+        if resetStaleRecords {
+            Task.detached(priority: .userInitiated) {
+                for service in ["Accessibility", "PostEvent", "ListenEvent"] {
+                    Self.resetPermissionRecord(service)
+                }
+                await MainActor.run {
+                    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                    _ = CGRequestListenEventAccess()
+                }
+            }
+        } else {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            _ = CGRequestListenEventAccess()
         }
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        _ = CGRequestListenEventAccess()
     }
 
     /// `tccutil reset <service> <this app's bundle ID>`: only FreeDisplay's own record.
-    private static func resetPermissionRecord(_ service: String) {
+    private nonisolated static func resetPermissionRecord(_ service: String) {
         guard let bundleID = Bundle.main.bundleIdentifier else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
@@ -250,7 +290,7 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            process.waitUntilExit()  // returns at once
+            process.waitUntilExit()
         } catch {
 #if DEBUG
             print("[BrightnessKeyService] tccutil reset \(service) failed: \(error)")
@@ -299,11 +339,14 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
     nonisolated func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         let passThrough = Unmanaged.passUnretained(event)
 
-        // Re-enable the tap if the system disabled it (e.g. after a timeout).
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        // Re-enable the tap if the system disabled it due to a timeout. Leave explicit user/Secure Input disables alone.
+        if type == .tapDisabledByTimeout {
             if let tap = tapLock.withLock({ tapPort }) {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
+            return passThrough
+        }
+        if type == .tapDisabledByUserInput {
             return passThrough
         }
 
@@ -311,13 +354,17 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
               let nsEvent = NSEvent(cgEvent: event),
               nsEvent.subtype.rawValue == Self.auxControlButtonsSubtype else { return passThrough }
 
+        // Let modifier shortcuts (e.g. Option+Brightness to open System Settings → Displays) pass through.
+        let blockedModifiers: CGEventFlags = [.maskAlternate, .maskCommand, .maskControl]
+        guard event.flags.intersection(blockedModifiers).isEmpty else { return passThrough }
+
         let data1 = nsEvent.data1
         let keyCode = (data1 >> 16) & 0xFF
-        let isKeyDown = (data1 & 0x0100) == 0   // bit 8 clear → key down
+        let isKeyDown = ((data1 >> 8) & 0xFF) == 0x0A
         guard keyCode == Self.brightnessUpKey || keyCode == Self.brightnessDownKey,
               isKeyDown else { return passThrough }
 
-        let (target, managed) = tapLock.withLock { (tapTarget, managedDisplayIDs) }
+        let (target, managed, hasBuiltin) = tapLock.withLock { (tapTarget, managedDisplayIDs, hasBuiltinDisplay) }
         guard target != .builtin, !managed.isEmpty else { return passThrough }
 
         // The display under the pointer (global CG coordinates). A fresh event carries the
@@ -342,16 +389,16 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
 
         let up = keyCode == Self.brightnessUpKey
         let hudDisplay = displays.contains(pointerDisplay) ? pointerDisplay : displays[0]
-        // In "all" mode macOS adjusts the built-in panel (and shows its own indicator there):
-        // only show ours when the pointer is on one of the external displays.
-        let showsHUD = target != .all || displays.contains(pointerDisplay)
+        // In "all" mode with an active built-in display, macOS adjusts the built-in panel (and
+        // shows its own indicator there). Without a built-in display (clamshell / desktop Mac),
+        // consume the event so macOS doesn't double-step an Apple external display.
+        let passToBuiltin = target == .all && hasBuiltin
+        let showsHUD = !passToBuiltin || displays.contains(pointerDisplay)
         Task { @MainActor in
             BrightnessKeyService.shared.adjustBrightness(of: displays, up: up,
                                                          hudDisplay: showsHUD ? hudDisplay : nil)
         }
-        // Consume the event so macOS doesn't also adjust the built-in display, except in
-        // "all" mode, where macOS adjusts the built-in display itself.
-        return target == .all ? passThrough : nil
+        return passToBuiltin ? passThrough : nil
     }
 
     private func adjustBrightness(of displayIDs: [CGDirectDisplayID], up: Bool, hudDisplay: CGDirectDisplayID?) {
@@ -373,13 +420,15 @@ final class BrightnessKeyService: ObservableObject, @unchecked Sendable {
     }
 }
 
-/// Hands the tap and its run-loop source to the tap thread.
+/// Hands the tap, its run-loop source, and the callback's retained self reference to the tap thread.
 private final class TapThreadContext: @unchecked Sendable {
     let tap: CFMachPort
     let source: CFRunLoopSource
+    let retained: Unmanaged<BrightnessKeyService>
 
-    init(tap: CFMachPort, source: CFRunLoopSource) {
+    init(tap: CFMachPort, source: CFRunLoopSource, retained: Unmanaged<BrightnessKeyService>) {
         self.tap = tap
         self.source = source
+        self.retained = retained
     }
 }

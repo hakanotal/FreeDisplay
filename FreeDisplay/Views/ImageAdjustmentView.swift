@@ -41,6 +41,13 @@ struct ImageAdjustmentView: View {
         _isPaused = State(initialValue: current.isPaused)
     }
 
+    private var hasActiveAdjustments: Bool {
+        contrast != 0 || gammaVal != 0 || gain != 0 || colorTemperature != 0
+            || rGamma != 0 || gGamma != 0 || bGamma != 0
+            || rGain != 0 || gGain != 0 || bGain != 0
+            || Int(quantLevels) < 256 || isInverted
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
 
@@ -105,6 +112,8 @@ struct ImageAdjustmentView: View {
                     isPaused.toggle()
                     commitAdjustment()
                 }
+                .disabled(!hasActiveAdjustments && !isPaused)
+                .opacity(!hasActiveAdjustments && !isPaused ? 0.45 : 1)
                 .help(L("Renk ayarlarını geçici olarak devre dışı bırak, orijinal görüntüye dön", "Temporarily disable color adjustments and restore the original image"))
 
                 actionButton(
@@ -129,7 +138,10 @@ struct ImageAdjustmentView: View {
         value: Binding<Double>,
         accent: Color = .blue
     ) -> some View {
-        AdjustRow(icon: icon, label: label, value: value, accent: accent, commitAction: commitAdjustment)
+        AdjustRow(icon: icon, label: label, value: value, accent: accent) {
+            if isPaused { isPaused = false }
+            commitAdjustment()
+        }
     }
 
     // MARK: - Quantization row
@@ -147,7 +159,11 @@ struct ImageAdjustmentView: View {
 
             Slider(value: Binding(
                 get: { quantLevels },
-                set: { quantLevels = $0; commitAdjustment() }
+                set: {
+                    quantLevels = $0
+                    if isPaused { isPaused = false }
+                    commitAdjustment()
+                }
             ), in: 2...256, step: 1)
             .help(L("Niceleme düzeyini ayarla", "Adjust quantization level"))
 

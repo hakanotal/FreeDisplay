@@ -39,7 +39,7 @@ Builds are signed by `scripts/signing.sh`: with the self-signed "FreeDisplay Cod
 | `NotchOverlayManager` | Black overlay in the notch display's menu bar row (below the menu bar items); saved per display, follows screen changes |
 | `PresetService` | Saves/applies display presets (`~/Library/Application Support/FreeDisplay/presets.json`): per external display its resolution, HiDPI flag, refresh rate (closest available rate on apply; older presets: highest) and brightness, plus the arrangement |
 | `SettingsService` | UserDefaults persistence and one-time migration of old keys; also hosts `AppLanguage`, `LanguageStore` and `L(_:_:)` |
-| `LaunchService` | Launch at login via a per-user launchd agent in `~/Library/LaunchAgents`. Turning it on takes effect at next login; a manually opened copy hands over to the agent at launch |
+| `LaunchService` | Launch at login via Apple's native `SMAppService.mainApp`. Automatically migrates and removes any legacy `~/Library/LaunchAgents/com.freedisplay.app.agent.plist` on launch |
 | `UpdateService` | Checks GitHub Releases at launch, on panel open and every 6 h. "Update": downloads the release zip (cache-free session), checks its `.sha256`, unpacks it with `ditto`, checks bundle ID, version and that it satisfies `releaseRequirement` (compiled in: FreeDisplay's certificate), swaps the bundle (`replaceItemAt`), and opens the new copy through LaunchServices with `--after-update`; that copy replaces this one. Logs to `com.freedisplay.app` / `update` |
 | `CGHelpers` | `runWithTimeout` — runs blocking WindowServer calls off the main thread with a timeout; `framebufferPort` — `CGDisplayIOServicePort` resolved at runtime (Intel) |
 
@@ -47,9 +47,9 @@ Builds are signed by `scripts/signing.sh`: with the self-signed "FreeDisplay Cod
 
 ```
 Launch:    AppDelegate.init → SettingsService.migrateLegacyDefaults → DisplayManager()
-           applicationDidFinishLaunching → single-instance check (a launchd instance waits
-           for the replaced one to quit) → LaunchService.prepareAtLaunch (a manual copy that
-           hands over to the agent waits 5 s for its replacement) → startServices:
+           applicationDidFinishLaunching → single-instance check (a --after-update instance
+           replaces the old copy and waits for exit via `kill(pid, 0)`) → LaunchService.prepareAtLaunch
+           (migrates/removes any legacy LaunchAgent plist) → startServices:
            DisplayManager.start, brightness keys, NightMode, notch overlay restore,
            AutoBrightness, VirtualDisplay, sleep/wake/color-space observers, update check
 

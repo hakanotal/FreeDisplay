@@ -53,6 +53,7 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     private var checksumURL: URL?
     private var isChecking = false
     private var periodicTimer: Timer?
+    private var relaunchWatchdogTask: Task<Void, Never>?
     /// The app can run for weeks: check again this often while it does.
     private static let periodicInterval: TimeInterval = 6 * 3600
 
@@ -143,10 +144,27 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
             .flatMap { URL(string: $0) }
     }
 
+    /// Live bundle URL resolved via `proc_pidpath` so moving the app while running still works.
+    private static func currentAppBundleURL() -> URL {
+        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(getpid(), &buffer, UInt32(buffer.count))
+        if length > 0 {
+            let executable = String(decoding: buffer.prefix(Int(length)), as: UTF8.self)
+            let bundleURL = URL(fileURLWithPath: executable)
+                .deletingLastPathComponent() // MacOS
+                .deletingLastPathComponent() // Contents
+                .deletingLastPathComponent() // FreeDisplay.app
+            if bundleURL.pathExtension == "app" {
+                return bundleURL
+            }
+        }
+        return Bundle.main.bundleURL
+    }
+
     /// The running app can swap itself only when it can rename its bundle (not in a
     /// read-only or translocated location, user has write access to the folder).
     private static func canReplaceRunningApp() -> Bool {
-        let app = Bundle.main.bundleURL
+        let app = currentAppBundleURL()
         let fileManager = FileManager.default
         return app.pathExtension == "app"
             && !app.path.contains("/AppTranslocation/")
@@ -157,8 +175,14 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     // MARK: - Version Comparison
 
     private func isNewerVersion(_ remote: String, than local: String) -> Bool {
-        let remoteComponents = remote.split(separator: ".").compactMap { Int($0) }
-        let localComponents  = local.split(separator: ".").compactMap { Int($0) }
+        func parse(_ version: String) -> ([Int], Bool) {
+            let core = version.split(separator: "-", maxSplits: 1).first.map(String.init) ?? version
+            let isPrerelease = version.contains("-")
+            let parts = core.split(separator: ".").map { Int($0) ?? 0 }
+            return (parts, isPrerelease)
+        }
+        let (remoteComponents, remotePre) = parse(remote)
+        let (localComponents, localPre)   = parse(local)
         let length = max(remoteComponents.count, localComponents.count)
         for i in 0..<length {
             let r = i < remoteComponents.count ? remoteComponents[i] : 0
@@ -166,7 +190,7 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
             if r > l { return true }
             if r < l { return false }
         }
-        return false
+        return localPre && !remotePre
     }
 
     // MARK: - Open Release Page
@@ -186,7 +210,7 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
         case .idle, .failed: break
         }
         installState = .downloading
-        let appURL = Bundle.main.bundleURL
+        let appURL = Self.currentAppBundleURL()
         do {
             let staged = try await Self.downloadAndVerify(archive: archiveURL, checksum: checksumURL,
                                                           version: version, nextTo: appURL)
@@ -210,20 +234,26 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
     var isRelaunching: Bool { installState == .installing }
 
     /// Opens the installed (new) app through LaunchServices; it replaces this copy (AppDelegate).
-    /// Not through the launch agent: launchd's first start of a newly written app is refused by
-    /// macOS (Launch Constraint Violation) and only its retry 10 s later succeeds. The agent
-    /// starts the new version at the next login.
     private func relaunch(_ appURL: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.arguments = [Self.relaunchArgument]
+        // Watchdog: if the new instance dies before terminating us, leave `.installing` so the UI
+        // isn't stuck spinning and quitting still restores display gamma curves.
+        relaunchWatchdogTask?.cancel()
+        relaunchWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled, let self, self.installState == .installing else { return }
+            Self.log.error("Updated version did not replace this process within 15 s")
+            self.installState = .failed(
+                L("Güncelleme kuruldu; FreeDisplay'i yeniden açın", "Update installed; reopen FreeDisplay"))
+        }
         // @Sendable: NSWorkspace calls this off the main thread.
         NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { @Sendable _, error in
             guard let error else { return }
             Task { @MainActor in
                 Self.log.error("Opening the new version failed: \(String(describing: error), privacy: .public)")
-                // launchd can still start it (after its retry), else the user reopens it.
-                if LaunchService.isManagedLaunch, LaunchService.shared.restartAgent() { return }
+                UpdateService.shared.relaunchWatchdogTask?.cancel()
                 UpdateService.shared.installState = .failed(
                     L("Güncelleme kuruldu; FreeDisplay'i yeniden açın", "Update installed; reopen FreeDisplay"))
             }
@@ -269,7 +299,10 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
                   expected.count == 64 else { throw UpdateError.download }
 
             let (downloaded, response) = try await session.download(from: archive)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError.download }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                try? fileManager.removeItem(at: downloaded)
+                throw UpdateError.download
+            }
             let zip = work.appendingPathComponent("update.zip")
             try fileManager.moveItem(at: downloaded, to: zip)
             let digest = SHA256.hash(data: try Data(contentsOf: zip, options: .mappedIfSafe))

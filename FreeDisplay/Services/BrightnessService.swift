@@ -154,12 +154,14 @@ final class BrightnessService: @unchecked Sendable {
         let request = requestIDs[displayID]
 
         if await usesNativeBacklight(display) {
+            guard self.display(for: displayID) === display else { return }
             let allowIOKit = display.isBuiltin
             let value = await withCheckedContinuation { continuation in
                 nativeQueue.async {
                     continuation.resume(returning: Self.readNativeBrightness(displayID, allowIOKit: allowIOKit))
                 }
             }
+            guard self.display(for: displayID) === display else { return }
             publishControl(for: display)
             // Software dimming saved before this display was known to have a backlight (older
             // versions dimmed Apple displays in software) would stay on with no control left.
@@ -171,6 +173,7 @@ final class BrightnessService: @unchecked Sendable {
             }
             return
         }
+        guard self.display(for: displayID) === display else { return }
 
         if ddcWorks[displayID] == false {
             // Software mode: re-probe DDC at most once a minute, so one failed burst (a monitor
@@ -183,6 +186,7 @@ final class BrightnessService: @unchecked Sendable {
         }
 
         let reply = await DDCService.shared.read(displayID: displayID, command: Self.brightnessVCP)
+        guard self.display(for: displayID) === display else { return }
         // A read only says something when it succeeds: some monitors only accept writes, so a
         // failed read leaves the state undetermined (a failed write decides).
         if let reply, reply.max > 0 {
@@ -255,6 +259,7 @@ final class BrightnessService: @unchecked Sendable {
         ddcWorks.removeValue(forKey: displayID)
         ddcMax.removeValue(forKey: displayID)
         lastSoftwareReprobe.removeValue(forKey: displayID)
+        maxProbes.removeValue(forKey: displayID)
     }
 
     /// Called on display add/remove and wake.
@@ -317,7 +322,7 @@ final class BrightnessService: @unchecked Sendable {
         }
 
         schedulePersist(for: displayID)
-        if ddcWorks[displayID] == false && !claimSoftwareReprobe(for: displayID) {
+        if ddcWorks[displayID] == false && !(isFinal && claimSoftwareReprobe(for: displayID)) {
             setSoftwareBrightness(value, for: displayID)
         } else {
             writeDDC(value, for: display, request: request, isFinal: isFinal)
@@ -333,9 +338,14 @@ final class BrightnessService: @unchecked Sendable {
     }
 
     private func writeDDC(_ value: Double, for display: DisplayInfo, request: UInt64, isFinal: Bool,
-                          isRetry: Bool = false) {
+                          isRetry: Bool = false, fallbackMax: UInt16? = nil) {
         let displayID = display.displayID
-        guard let maximum = ddcMax[displayID] else {
+        let maximum: UInt16
+        if let known = ddcMax[displayID] {
+            maximum = known
+        } else if let fallbackMax {
+            maximum = fallbackMax
+        } else {
             // Unknown range: read it before the first write (assuming 100 would cap a monitor
             // with a 0–255 range at 39 %). Later values replace the one waiting.
             let isProbing = maxProbes[displayID] != nil
@@ -343,15 +353,18 @@ final class BrightnessService: @unchecked Sendable {
             guard !isProbing else { return }
             Task { @MainActor [weak self, weak display] in
                 let reply = await DDCService.shared.read(displayID: displayID, command: Self.brightnessVCP)
-                guard let self, let display,
+                guard let self, let display, self.display(for: displayID) === display,
                       let pending = self.maxProbes.removeValue(forKey: displayID) else { return }
                 if let reply, reply.max > 0 {
                     self.ddcMax[displayID] = reply.max
                     self.markDDCWorking(displayID)
+                    self.writeDDC(pending.value, for: display, request: pending.request, isFinal: pending.isFinal)
                 } else {
-                    self.ddcMax[displayID] = 100
+                    // Use 100 for this write without permanently caching it: a transient read failure
+                    // (e.g. monitor waking up) must not cap 0–255 or 0–1000 monitors forever.
+                    self.writeDDC(pending.value, for: display, request: pending.request, isFinal: pending.isFinal,
+                                  fallbackMax: 100)
                 }
-                self.writeDDC(pending.value, for: display, request: pending.request, isFinal: pending.isFinal)
             }
             return
         }
@@ -479,6 +492,7 @@ final class BrightnessService: @unchecked Sendable {
                 continuation.resume(returning: Self.readNativeBrightness(displayID, allowIOKit: false) != nil)
             }
         }
+        guard self.display(for: displayID) === display else { return false }
         hasNativeBacklight[displayID] = supported
         return supported
     }

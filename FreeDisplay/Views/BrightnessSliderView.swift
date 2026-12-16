@@ -11,7 +11,7 @@ struct BrightnessSliderView: View {
     /// Starts at the known value so the panel doesn't open at 50 % and then jump.
     init(display: DisplayInfo) {
         _display = ObservedObject(wrappedValue: display)
-        _localBrightness = State(initialValue: display.brightness)
+        _localBrightness = State(initialValue: max(5, min(100, display.brightness)))
     }
 
     /// The slider's binding. Its setter only runs for the user's own changes (drag, click,
@@ -105,8 +105,9 @@ struct BrightnessSliderView: View {
             await BrightnessService.shared.refreshBrightness(for: display)
         }
         .onChange(of: display.brightness) { _, newValue in
-            if !isDragging && abs(newValue - localBrightness) >= 1 {
-                localBrightness = newValue
+            let clamped = max(5, min(100, newValue))
+            if !isDragging && abs(clamped - localBrightness) >= 1 {
+                localBrightness = clamped
             }
         }
     }
@@ -199,7 +200,7 @@ struct CombinedBrightnessView: View {
                 await BrightnessService.shared.refreshBrightness(for: display)
             }
         }
-        .onChange(of: displays.map(\.displayID)) { _, _ in average.track(displays) }
+        .onChange(of: displays.map(\.displayUUID)) { _, _ in average.track(displays) }
         .onReceive(average.$value) { value in
             if !isDragging, let value, abs(value - combinedBrightness) >= 1 {
                 combinedBrightness = max(5, min(100, value))
@@ -212,13 +213,13 @@ struct CombinedBrightnessView: View {
 @MainActor
 private final class AverageBrightness: ObservableObject {
     @Published private(set) var value: Double?
-    private var trackedIDs: [CGDirectDisplayID] = []
+    private var trackedUUIDs: [String] = []
     private var subscription: AnyCancellable?
 
     func track(_ displays: [DisplayInfo]) {
-        let ids = displays.map(\.displayID)
-        guard ids != trackedIDs else { return }
-        trackedIDs = ids
+        let uuids = displays.map(\.displayUUID)
+        guard uuids != trackedUUIDs else { return }
+        trackedUUIDs = uuids
         // @Published emits before the property changes: read the values on the next turn.
         subscription = Publishers.MergeMany(displays.map { $0.$brightness.map { _ in () } })
             .receive(on: RunLoop.main)

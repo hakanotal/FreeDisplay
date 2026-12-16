@@ -10,8 +10,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${1:-$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' project.yml)}"
+PROJECT_VERSION="$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' project.yml)"
+VERSION="${1:-$PROJECT_VERSION}"
 VERSION="${VERSION#v}"
+if [ "$VERSION" != "$PROJECT_VERSION" ]; then
+  echo "ERROR: Requested version ($VERSION) does not match MARKETING_VERSION in project.yml ($PROJECT_VERSION)."
+  exit 1
+fi
 TAG="v${VERSION}"
 DMG="build/FreeDisplay-${VERSION}.dmg"
 

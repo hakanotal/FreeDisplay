@@ -45,13 +45,22 @@ fd_sign_app() {
   codesign --verify --strict "$app"
 }
 
-# Fails unless <app bundle> is signed with FreeDisplay's certificate. Releases must be: the
-# in-app updater of earlier versions rejects anything else.
+# Fails unless <app bundle> is signed with FreeDisplay's certificate AND matches the certificate
+# hash compiled into UpdateService.swift. Releases must match: older copies reject anything else.
 fd_require_release_signature() {
-  local app="$1" hash
+  local app="$1" hash pinned script_dir update_service
   hash="$(fd_signing_identity_hash)"
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+  update_service="$script_dir/../FreeDisplay/Services/UpdateService.swift"
+  if [ -f "$update_service" ]; then
+    pinned="$(sed -n 's/.*certificate leaf = H"\([0-9a-fA-F]\{40\}\)".*/\1/p' "$update_service" | head -n 1)"
+  fi
   if [ -z "$hash" ] || ! codesign -d -r- "$app" 2>&1 | grep -qi "certificate leaf = H\"$hash\""; then
     echo "ERROR: $app is not signed with \"$FD_SIGN_IDENTITY\". Run scripts/setup-signing.sh (or restore the backup with --import) first."
+    return 1
+  fi
+  if [ -n "${pinned:-}" ] && ! codesign -d -r- "$app" 2>&1 | grep -qi "certificate leaf = H\"$pinned\""; then
+    echo "ERROR: $app certificate ($hash) does not match UpdateService.swift pinned hash ($pinned)."
     return 1
   fi
 }

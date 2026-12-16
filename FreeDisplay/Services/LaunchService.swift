@@ -1,59 +1,65 @@
 import Foundation
+import os
 import ServiceManagement
 
-/// Manages "Launch at Login" via a per-user launchd agent (~/Library/LaunchAgents).
+/// Manages "Launch at Login" via Apple's native `SMAppService.mainApp` API.
 ///
-/// Besides starting FreeDisplay at login, the agent restarts it after a crash:
-/// `KeepAlive.SuccessfulExit = false` relaunches on a non-zero exit or a signal, while a
-/// normal Quit (exit 0) is left alone. launchd throttles restarts (ThrottleInterval).
+/// Using `SMAppService.mainApp` instead of a legacy `~/Library/LaunchAgents` plist avoids
+/// macOS Background Task Management (BTM) / LWCR desyncs and infinite `KeepAlive` restart loops
+/// when the app is updated or moved, reflects System Settings toggles accurately, and shows
+/// FreeDisplay under its own app identity rather than "Unknown Developer".
 @MainActor
 final class LaunchService: @unchecked Sendable {
     static let shared = LaunchService()
     private init() {}
 
-    static let agentLabel = "com.freedisplay.app.agent"
-    /// Passed by the agent so a launchd-started instance can be told apart from a manual launch.
+    static let legacyAgentLabel = "com.freedisplay.app.agent"
+    /// Passed by legacy launchd agents from <= v2.4 so a final migrated launch is recognized.
     static let managedLaunchArgument = "--launchd"
 
-    /// True when launchd started this process (login or crash restart).
+    /// True when a legacy launchd agent started this process (before migration removes it).
     static var isManagedLaunch: Bool {
         CommandLine.arguments.contains(managedLaunchArgument)
     }
 
-    private var agentURL: URL {
+    private static let log = Logger(subsystem: "com.freedisplay.app", category: "launch")
+
+    private var legacyAgentURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/\(Self.agentLabel).plist")
+            .appendingPathComponent("Library/LaunchAgents/\(Self.legacyAgentLabel).plist")
     }
 
     private var domain: String { "gui/\(getuid())" }
-    private var job: String { "\(domain)/\(Self.agentLabel)" }
+    private var legacyJob: String { "\(domain)/\(Self.legacyAgentLabel)" }
 
     // MARK: - State
 
     var isEnabled: Bool {
-        FileManager.default.fileExists(atPath: agentURL.path)
+        SMAppService.mainApp.status == .enabled
     }
 
     // MARK: - Enable / Disable
 
-    /// Installs and enables the agent. launchd starts it at the next login; the running copy
-    /// keeps running (no restart under the user).
     @discardableResult
     func enable() -> Bool {
-        guard writeAgentPlist() else { return false }
-        launchctl("enable", job)
-        return true
+        removeLegacyAgentIfPresent()
+        do {
+            try SMAppService.mainApp.register()
+            return isEnabled
+        } catch {
+            Self.log.error("Enabling launch at login failed: \(error.localizedDescription, privacy: .public)")
+            return isEnabled
+        }
     }
 
     @discardableResult
     func disable() -> Bool {
-        launchctl("disable", job)
-        // Booting out the job would also kill this process if launchd started it;
-        // in that case the loaded job just ends at logout.
-        if !Self.isManagedLaunch {
-            launchctl("bootout", job)
+        removeLegacyAgentIfPresent()
+        do {
+            try SMAppService.mainApp.unregister()
+        } catch {
+            Self.log.error("Disabling launch at login failed: \(error.localizedDescription, privacy: .public)")
         }
-        try? FileManager.default.removeItem(at: agentURL)
         return !isEnabled
     }
 
@@ -64,92 +70,45 @@ final class LaunchService: @unchecked Sendable {
             disable()
             return false
         } else {
-            enable()
-            return true
+            return enable()
         }
-    }
-
-    /// Restarts the launchd agent: launchd ends this process and starts the app at the agent's
-    /// path. The updater's fallback when the new version can't be opened directly; launchd's
-    /// first start of a newly written app is refused by macOS and succeeds on its retry 10 s
-    /// later. Returns false if the agent isn't loaded (this process keeps running).
-    @discardableResult
-    func restartAgent() -> Bool {
-        launchctl("kickstart", "-k", job)
     }
 
     // MARK: - Launch-time Sync
 
-    /// Called once at launch: migrates the old SMAppService login item to the agent, keeps the
-    /// agent pointing at the current app location, and hands a manually opened copy over to
-    /// launchd so crash restarts cover it.
-    /// - Returns: true when this copy handed over: the launchd instance will replace it within
-    ///   moments, so it should not start touching displays.
-    func prepareAtLaunch() -> Bool {
-        if SMAppService.mainApp.status == .enabled {
-            try? SMAppService.mainApp.unregister()
-            enable()
-            return false
-        }
-        guard isEnabled else { return false }
-        let moved = agentProgramPath() != Bundle.main.executablePath
-        if moved {
-            writeAgentPlist()
-        }
-        guard !Self.isManagedLaunch else { return false }
-        return handOverToAgent(reload: moved)
-    }
-
-    // MARK: - Helpers
-
-    /// Starts the agent so launchd runs a supervised instance; that instance then takes over
-    /// from this manually opened one (see AppDelegate). Never called from a launchd-started process.
-    private func handOverToAgent(reload: Bool) -> Bool {
-        launchctl("enable", job)
-        if reload {
-            launchctl("bootout", job)
-        }
-        // kickstart if the job is already loaded; otherwise bootstrap it (RunAtLoad starts it).
-        return launchctl("kickstart", job) || launchctl("bootstrap", domain, agentURL.path)
-    }
-
-    @discardableResult
-    private func writeAgentPlist() -> Bool {
-        guard let executable = Bundle.main.executablePath else { return false }
-        let plist: [String: Any] = [
-            "Label": Self.agentLabel,
-            "ProgramArguments": [executable, Self.managedLaunchArgument],
-            "RunAtLoad": true,
-            "KeepAlive": ["SuccessfulExit": false],
-            "LimitLoadToSessionType": "Aqua",
-            "ProcessType": "Interactive",
-            "ThrottleInterval": 10,
-        ]
-        do {
-            try FileManager.default.createDirectory(
-                at: agentURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-            try data.write(to: agentURL, options: .atomic)
-            return true
-        } catch {
-            #if DEBUG
-            print("[LaunchService] writing agent plist failed: \(error)")
-            #endif
-            return false
+    /// Called once at launch: migrates any legacy `~/Library/LaunchAgents` plist from earlier
+    /// versions to `SMAppService.mainApp`, and removes the broken legacy agent so launchd never
+    /// retries it on BTM/LWCR mismatches.
+    func prepareAtLaunch() {
+        let hadLegacyAgent = FileManager.default.fileExists(atPath: legacyAgentURL.path)
+        guard hadLegacyAgent else { return }
+        Self.log.notice("Migrating legacy launchd agent to SMAppService.mainApp")
+        removeLegacyAgentIfPresent()
+        if SMAppService.mainApp.status != .enabled {
+            do {
+                try SMAppService.mainApp.register()
+            } catch {
+                Self.log.error("SMAppService migration register failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
-    private func agentProgramPath() -> String? {
-        guard let data = try? Data(contentsOf: agentURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let arguments = plist["ProgramArguments"] as? [String]
-        else { return nil }
-        return arguments.first
+    // MARK: - Legacy Cleanup
+
+    private func removeLegacyAgentIfPresent() {
+        let plistExists = FileManager.default.fileExists(atPath: legacyAgentURL.path)
+        guard plistExists || Self.isManagedLaunch else { return }
+        launchctl("disable", legacyJob)
+        // Booting out the job while running inside it would kill this process immediately;
+        // removing the plist and disabling the job ensures it is gone after exit/logout.
+        if !Self.isManagedLaunch {
+            launchctl("bootout", legacyJob)
+        }
+        if plistExists {
+            try? FileManager.default.removeItem(at: legacyAgentURL)
+        }
     }
 
-    /// Runs `/bin/launchctl` synchronously (it returns immediately) and reports success.
     @discardableResult
     private func launchctl(_ arguments: String...) -> Bool {
         let process = Process()

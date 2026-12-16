@@ -4,7 +4,7 @@ All notable changes to FreeDisplay are documented here.
 
 ---
 
-## Unreleased
+## v2.5 (2026-12-16)
 
 - **Display modes show their refresh rate before you pick them**: every resolution shows its best rate, not only the current one. Behind a USB-C adapter with limited bandwidth, macOS can offer the largest sizes at 30 Hz only, and now you can see that. The resolution in use stays visible in the short list even when it isn't among the four largest (and "Show all" no longer appears when all groups are already shown)
 - **Native Login Item (`SMAppService.mainApp`)**: migrated Launch at Login away from the legacy `~/Library/LaunchAgents` plist, fixing macOS 27 Background Task Management / LWCR 10-second restart loops, removing the 5-second manual launch delay, and migrating/cleaning up existing legacy agent plists automatically

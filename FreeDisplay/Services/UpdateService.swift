@@ -31,7 +31,7 @@ final class UpdateService: ObservableObject, @unchecked Sendable {
 
     // Current app bundle version (CFBundleShortVersionString)
     let currentVersion: String = {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.4"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5"
     }()
 
     /// Passed to the copy started after an update, so it replaces the running one (AppDelegate).
